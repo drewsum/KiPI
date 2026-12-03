@@ -157,6 +157,29 @@ def drop_kicad_python_vars(environ=None) -> None:
         environ.pop(name, None)
 
 
+def drop_kicad_pythonpath(environ=None, path: Optional[List[str]] = None,
+                          keep: Sequence[str] = ()) -> List[str]:
+    """Take KiCad's PYTHONPATH out of ``environ`` and its folders out of ``path`` (this
+    process's environment and ``sys.path``), except the folders in ``keep``; return the
+    folders taken out.
+
+    KiCad on Linux starts plugins with PYTHONPATH set to the system's dist-packages.
+    Python puts those folders ahead of the plugin environment's own packages, so the
+    system's numpy and the rest hide KiPI's: built for another Python they do not load,
+    and for the same one they may be versions KiPI's other packages were not built
+    against. They also make packages look installed that are not (#267). ``keep`` is
+    KiPI's own folder, which the handoff passes on in PYTHONPATH."""
+    environ = os.environ if environ is None else environ
+    path = sys.path if path is None else path
+    kept = {os.path.realpath(p) for p in keep}
+    injected = [p for p in environ.pop("PYTHONPATH", "").split(os.pathsep)
+                if p and os.path.realpath(p) not in kept]
+    foreign = {os.path.realpath(p) for p in injected}
+    if foreign:
+        path[:] = [p for p in path if not p or os.path.realpath(p) not in foreign]
+    return injected
+
+
 def child_kwargs() -> dict:
     """For every process the launcher starts: no stdin (started with no console, as
     kipi_launcher.pyw is, there is none to inherit, and Windows refuses to start a child

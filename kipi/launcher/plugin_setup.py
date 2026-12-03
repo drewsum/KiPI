@@ -162,10 +162,12 @@ def handoff(argv: List[str], log: Optional[Callable[[str], None]] = None,
     3.10 to 3.13 it finds), and starts this plugin again in it, without KiCad's Python
     home and path. KiCad's API socket and token go along, so it connects all the same.
 
-    Only for a Python older than KiPI supports: on a newer one (Linux with 3.14) pip can
-    still compile what has no prebuilt package, as before."""
+    A Python newer than KiPI supports is handed off the same way: Linux KiCad makes the
+    environment from the system Python, 3.14 on some distributions, and Triangle publishes
+    neither a 3.14 package nor a source one to compile, so pip finds only its 2020
+    releases, older than KiPI needs (#267)."""
     version = tuple(version or sys.version_info[:3])
-    if version[:2] >= system.SUPPORTED[0]:
+    if system.is_supported(version):
         return None
     log = log or _lazy_log()
     log(f"KiCad's plugin Python is {'.'.join(map(str, version))} ({sys.executable}); KiPI needs "

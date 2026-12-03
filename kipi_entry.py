@@ -18,6 +18,10 @@ def main() -> int:
     code = plugin_setup.handoff([os.path.abspath(__file__), *sys.argv[1:]])
     if code is not None:
         return code
+    # Linux: KiCad's PYTHONPATH (the system's packages) would hide the environment's own
+    # (#267). After the handoff, whose setup screen may still use KiCad's wx from them.
+    from kipi.launcher.system import drop_kicad_pythonpath
+    drop_kicad_pythonpath(keep=[os.path.dirname(os.path.abspath(__file__))])
     if not plugin_setup.ensure():
         return 1
     # Windows: on to KiPI.exe, so Task Manager shows KiPI rather than Python (#124).

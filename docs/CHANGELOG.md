@@ -12,6 +12,20 @@ milestones rather than versions that were ever set.
   and not to the spin boxes in them. Columns now open wide enough for their values,
   re-fit when the thickness unit changes, and can be dragged wider; a dragged width is
   kept.
+- **The KiCad plugin sets up on Linux with Python 3.14** (#267, reported by
+  @Petje-pat). Where KiCad's plugin Python is the system's 3.14, setup stopped with
+  `No matching distribution found for triangle>=20230923`: Triangle publishes no package
+  for 3.14 and no source to build one. A plugin Python newer than 3.13 is now handed to
+  KiPI's own environment, as macOS's 3.9 already was, made from a Python 3.10 to 3.13 that
+  KiPI finds (including one installed with `uv python install 3.13`). There is no need to
+  change KiCad's Python interpreter setting.
+- **System packages no longer hide KiPI's in the Linux plugin.** KiCad on Linux starts
+  plugins with `PYTHONPATH` set to the system's `dist-packages`, which Python searches
+  before the plugin environment's own packages. The system's numpy and others then
+  loaded in place of KiPI's (an `ImportError` when built for another Python) and could
+  make packages look installed when they were not. KiPI now drops those folders before
+  it checks or imports its packages. On Linux the setup screen then opens as a Tk window
+  or the desktop's dialogs instead of a wx window.
 
 ## 1.0.2
 

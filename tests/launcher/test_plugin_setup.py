@@ -9,7 +9,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
-from kipi.launcher import deps, kicad_env, main as launcher, paths, plugin_setup, setup_env, state
+from kipi.launcher import (
+    deps, kicad_env, main as launcher, paths, plugin_setup, setup_env, state, system,
+)
 from kipi.launcher.install import InstallError
 from kipi.launcher.system import Python
 from kipi.launcher.ui_native import NativeUI, SilentUI, question_text
@@ -240,7 +242,39 @@ def test_a_system_python_is_left_alone(monkeypatch):
 def test_a_supported_python_is_not_handed_off():
     fail = lambda *a, **k: pytest.fail("handed off")  # noqa: E731
     assert plugin_setup.handoff(["kipi_entry.py"], fail, fail, version=(3, 10, 0)) is None
-    assert plugin_setup.handoff(["kipi_entry.py"], fail, fail, version=(3, 14, 0)) is None
+    assert plugin_setup.handoff(["kipi_entry.py"], fail, fail, version=(3, 13, 2)) is None
+
+
+def test_a_too_new_python_is_handed_off(tmp_path, monkeypatch):
+    """Linux with system Python 3.14: Triangle cannot be installed there (#267)."""
+    monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
+    monkeypatch.setattr(plugin_setup.subprocess, "call", lambda *a, **k: 0)
+    asked, lines = [], []
+
+    def run_launcher(argv, ui):
+        asked.append(argv)
+        return 0
+    assert plugin_setup.handoff(["e.py"], lines.append, run_launcher, version=(3, 14, 0)) == 0
+    assert asked == [["--own-env", "--no-launch"]] and "3.14.0" in lines[0]
+
+
+def test_kicads_pythonpath_is_dropped(tmp_path):
+    """Linux KiCad puts the system's dist-packages ahead of the environment's own (#267)."""
+    system_pkgs, kipi_root, site = (str(tmp_path / n) for n in ("dist", "kipi", "site"))
+    for d in (system_pkgs, kipi_root, site):
+        os.makedirs(d)
+    environ = {"PYTHONPATH": os.pathsep.join([system_pkgs, kipi_root]), "HOME": "/home/x"}
+    path = ["", kipi_root, system_pkgs + os.sep, site]
+    gone = system.drop_kicad_pythonpath(environ, path, keep=[kipi_root])
+    assert gone == [system_pkgs]
+    assert path == ["", kipi_root, site]
+    assert environ == {"HOME": "/home/x"}
+
+
+def test_no_pythonpath_changes_nothing():
+    environ, path = {"HOME": "/home/x"}, ["", "/a", "/b"]
+    assert system.drop_kicad_pythonpath(environ, path) == []
+    assert environ == {"HOME": "/home/x"} and path == ["", "/a", "/b"]
 
 
 def _probe_script(tmp_path):
