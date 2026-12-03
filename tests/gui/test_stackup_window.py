@@ -16,7 +16,7 @@ from qtpy.QtWidgets import QApplication  # noqa: E402
 from kipi.core.model.stackup import dielectric_er, thicknesses  # noqa: E402
 from kipi.dc.pi.model import PISetup  # noqa: E402
 from kipi.gui.stackup_window import (  # noqa: E402
-    C_K, UOHM_CM, StackupWindow, row_unit,
+    C_K, C_THK, UOHM_CM, StackupWindow, row_unit,
 )
 from phase_boards import board  # noqa: E402
 
@@ -125,6 +125,21 @@ def test_thicknesses_show_and_edit_in_every_unit(app, unit_setting):
     win.cmb_unit.setCurrentText("mm")                    # showing it differently edits nothing
     win.flush()
     assert len(got) == 1
+
+
+def test_columns_fit_their_spin_boxes_and_can_be_dragged(app, unit_setting):
+    from qtpy.QtWidgets import QHeaderView
+    win = StackupWindow()
+    win.set_board(board().stackup, setup=PISetup())
+    hdr = win.table.horizontalHeader()
+    assert hdr.sectionResizeMode(C_THK) == QHeaderView.Interactive
+    for unit in ("µm", "mm", "mil", "oz"):
+        win.cmb_unit.setCurrentText(unit)
+        widest = max(s.sizeHint().width() for s in win._thk_spins)
+        assert win.table.columnWidth(C_THK) >= widest, unit
+    win.table.setColumnWidth(C_THK, 300)               # as if the user dragged it
+    win.cmb_unit.setCurrentText("µm")
+    assert win.table.columnWidth(C_THK) == 300         # a dragged width is kept
 
 
 def test_resistivity_and_tcr_edit_the_setup(app, unit_setting):

@@ -115,6 +115,8 @@ class StackupWindow(QDialog):
         self._k_spins: List[UnitSpinBox] = []
         self._rho_spins: List[UnitSpinBox] = []
         self._pending = False                        # a draft edit not yet applied
+        self._user_sized: set = set()                # columns the user has dragged
+        self._fitting = False                        # True while _fit_columns sets widths
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -145,9 +147,9 @@ class StackupWindow(QDialog):
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         hdr = self.table.horizontalHeader()
-        for c in range(len(COLS)):
-            hdr.setSectionResizeMode(c, QHeaderView.Stretch if c == C_MAT
-                                     else QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(QHeaderView.Interactive)
+        hdr.setStretchLastSection(True)
+        hdr.sectionResized.connect(self._column_dragged)
         self.table.setToolTip("The stackup, top to bottom. Values take units and prefixes, "
                               "like 35um or 0.2mm in a µm or mm field.")
         self.lbl_total = QLabel(self)
@@ -482,6 +484,32 @@ class StackupWindow(QDialog):
         self._show_k()
         self._show_total()
         self._show_view()
+        self._fit_columns()
+
+    def _fit_columns(self):
+        """Widen each column to its header and its cells, widgets included, leaving the
+        columns the user has dragged as they are."""
+        fm = self.table.fontMetrics()
+        self._fitting = True
+        try:
+            for c in range(self.table.columnCount()):
+                if c in self._user_sized:
+                    continue
+                w = fm.horizontalAdvance(COLS[c]) + 24
+                for r in range(self.table.rowCount()):
+                    widget = self.table.cellWidget(r, c)
+                    item = self.table.item(r, c)
+                    if widget is not None:
+                        w = max(w, widget.sizeHint().width())
+                    elif item is not None:
+                        w = max(w, fm.horizontalAdvance(item.text()) + 16)
+                self.table.setColumnWidth(c, w)
+        finally:
+            self._fitting = False
+
+    def _column_dragged(self, column: int, _old: int, _new: int):
+        if not self._fitting and column != self.table.columnCount() - 1:
+            self._user_sized.add(column)
 
     def _show_view(self):
         """The cross-section, with each layer's thickness in the unit chosen."""
