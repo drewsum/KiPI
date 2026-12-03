@@ -4,7 +4,7 @@ All notable changes to KiPI, newest first. Each minor version is one development
 The code's version number went from 0.1.0 straight to 0.5.0, so 0.2.0 to 0.4.0 name
 milestones rather than versions that were ever set.
 
-## Unreleased
+## 1.0.3
 
 ### Fixed
 - **Stackup table columns fit their values and can be resized.** Certain thickness
