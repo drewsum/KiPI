@@ -4,6 +4,15 @@ All notable changes to KiPI, newest first. Each minor version is one development
 The code's version number went from 0.1.0 straight to 0.5.0, so 0.2.0 to 0.4.0 name
 milestones rather than versions that were ever set.
 
+## Unreleased
+
+### Fixed
+- **Stackup table columns fit their values and can be resized.** Certain thickness
+  values and their units were cut off, because the columns were sized to their headers
+  and not to the spin boxes in them. Columns now open wide enough for their values,
+  re-fit when the thickness unit changes, and can be dragged wider; a dragged width is
+  kept.
+
 ## 1.0.2
 
 ### Added
