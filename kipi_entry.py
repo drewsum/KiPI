@@ -7,7 +7,23 @@ set, so kipy connects to the instance that launched us.
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+
+
+def _isolate_from_kicads_pythonpath() -> None:
+    """Linux: KiCad puts the system's dist-packages on PYTHONPATH for plugins, ahead of the
+    plugin environment's own packages (#267). Where KiPI runs in this Python, they go before
+    anything is imported: built for another Python (3.13 here, the system's 3.14) they do
+    not load and hide the environment's own numpy and the rest. Where it cannot (KiCad's
+    Python too new or too old: the handoff), they are the packages of this very Python and
+    stay, for the setup screen's wx; KiPI's own environment starts without them."""
+    from kipi.launcher import system          # the standard library only
+    if system.is_supported(sys.version_info[:3]):
+        system.drop_kicad_pythonpath(keep=[_HERE])
+
+
+_isolate_from_kicads_pythonpath()
 
 
 def main() -> int:
@@ -18,10 +34,6 @@ def main() -> int:
     code = plugin_setup.handoff([os.path.abspath(__file__), *sys.argv[1:]])
     if code is not None:
         return code
-    # Linux: KiCad's PYTHONPATH (the system's packages) would hide the environment's own
-    # (#267). After the handoff, whose setup screen may still use KiCad's wx from them.
-    from kipi.launcher.system import drop_kicad_pythonpath
-    drop_kicad_pythonpath(keep=[os.path.dirname(os.path.abspath(__file__))])
     if not plugin_setup.ensure():
         return 1
     # Windows: on to KiPI.exe, so Task Manager shows KiPI rather than Python (#124).

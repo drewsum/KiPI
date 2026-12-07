@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence
 
 from kipi.launcher import deps, kicad_env, paths, system
 from kipi.launcher.install import Canceled, InstallError
@@ -183,6 +183,8 @@ def handoff(argv: List[str], log: Optional[Callable[[str], None]] = None,
     if code != 0:
         return code
     env = paths.env_dir()
+    if not kicad_api_in(env, log):
+        return 2
     environ = dict(os.environ, PYTHONPATH=str(paths.KIPI_ROOT), VIRTUAL_ENV=str(env))
     try:
         return subprocess.call([str(paths.env_python(env)), *argv], cwd=str(paths.KIPI_ROOT),
@@ -190,6 +192,53 @@ def handoff(argv: List[str], log: Optional[Callable[[str], None]] = None,
     except (OSError, subprocess.SubprocessError) as e:
         log(f"Could not start KiPI in {env}: {e}")
         return 2
+
+
+def kicad_api_in(env: Path, log: Callable[[str], None],
+                 unmet_in: Optional[Callable] = None,
+                 installers: Optional[Sequence] = None) -> bool:
+    """Make sure KiPI's own environment ``env`` has what the plugin needs to talk to KiCad:
+    the plugin's ``requirements.txt`` (kicad-python). The launcher sets that environment up
+    from requirements-standalone.txt, which has not got it, so a plugin handed off to it
+    stopped at "No module named 'kipy'". Installed the way the launcher installs: with uv
+    when it can be found (an environment uv made has no pip), else with pip, put in first
+    when the environment has none. False if it could not be installed."""
+    from kipi.launcher.install import InstallError
+    req = paths.KIPI_ROOT / "requirements.txt"
+    unmet_in = unmet_in or kicad_env.unmet_in
+    missing = unmet_in(env, req)
+    if missing == []:
+        return True
+    lines = deps.requirement_lines(req)
+    log(f"Installing what KiPI needs to talk to KiCad into {env}: "
+        f"{', '.join(missing or lines)}")
+    if installers is None:
+        from kipi.launcher.install import Installer, find_uv
+        uv = find_uv()
+        environ = kicad_env.pip_environ(env)
+        installers = [Installer(None, env, log, uv=tool, environ=environ)
+                      for tool in ([uv, None] if uv else [None])]
+    for inst in installers:
+        try:
+            if not inst.uv:
+                _ensure_pip(env, log)
+            inst.install(packages=lines)
+            return True
+        except (InstallError, OSError, subprocess.SubprocessError) as e:
+            log(f"Installing kicad-python into {env} with {inst.tool} failed: {e}")
+    return False
+
+
+def _ensure_pip(env: Path, log: Callable[[str], None]) -> None:
+    """pip in ``env``, from the Python's own ensurepip, if it has none (uv makes
+    environments without it)."""
+    python, environ = str(paths.env_python(env)), kicad_env.pip_environ(env)
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environ,
+                 **system.child_kwargs())
+    if subprocess.call([python, "-m", "pip", "--version"], **quiet) == 0:
+        return
+    log(f"{env} has no pip: adding it with ensurepip")
+    subprocess.call([python, "-m", "ensurepip", "--upgrade"], **quiet)
 
 
 # --- The setup screen's process -------------------------------------------------------------
