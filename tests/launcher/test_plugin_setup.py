@@ -247,6 +247,7 @@ def test_a_supported_python_is_not_handed_off():
 
 def test_a_too_new_python_is_handed_off(tmp_path, monkeypatch):
     """Linux with system Python 3.14: Triangle cannot be installed there (#267)."""
+    monkeypatch.setattr(plugin_setup, "kicad_api_in", lambda env, log: True)
     monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
     monkeypatch.setattr(plugin_setup.subprocess, "call", lambda *a, **k: 0)
     asked, lines = [], []
@@ -308,6 +309,7 @@ def test_kicads_python_home_stops_any_other_python(tmp_path, monkeypatch):
 
 def test_a_too_old_python_sets_up_kipis_own_environment_and_runs_there(tmp_path, monkeypatch):
     _kicads_environment(monkeypatch, tmp_path / "Python.framework" / "Versions" / "Current")
+    monkeypatch.setattr(plugin_setup, "kicad_api_in", lambda env, log: True)
     monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
     monkeypatch.setattr(plugin_setup.paths, "env_python", lambda env: Path(sys.executable))
     script, out = _probe_script(tmp_path)
@@ -576,3 +578,232 @@ def test_repair_and_reset_leave_kicads_environment_to_kicad(in_kicad):
     env, got = in_kicad
     assert launcher.main(["--reset"]) == 2 and launcher.main(["--repair"]) == 2
     assert env.exists() and got["performed"] == []
+
+
+def test_the_environments_own_folders_stay(tmp_path):
+    """Should KiCad list the plugin environment's own site-packages in PYTHONPATH as well,
+    it stays: taking it out would take kicad-python (kipy) and KiPI's packages too."""
+    env = tmp_path / "venv"
+    site = env / "lib" / "python3.13" / "site-packages"
+    system_pkgs, kipi_root = tmp_path / "dist", tmp_path / "kipi"
+    for d in (site, system_pkgs, kipi_root):
+        d.mkdir(parents=True)
+    environ = {"PYTHONPATH": os.pathsep.join(map(str, [site, system_pkgs, kipi_root]))}
+    path = ["", str(kipi_root), str(site), str(system_pkgs)]
+    gone = system.drop_kicad_pythonpath(environ, path, keep=[str(kipi_root)], prefix=str(env))
+    assert gone == [str(system_pkgs)]
+    assert path == ["", str(kipi_root), str(site)]
+
+
+def _start_entry(tmp_path, supported: bool):
+    """kipi_entry imported in a Python started as KiCad on Linux starts a plugin: a
+    'system' folder on PYTHONPATH with a numpy built for another Python in it."""
+    dist = tmp_path / "dist"
+    (dist / "numpy").mkdir(parents=True)
+    (dist / "numpy" / "__init__.py").write_text("raise ImportError('built for 3.14')\n")
+    out = tmp_path / "after.json"
+    code = (
+        "import json, os, sys\n"
+        "from kipi.launcher import system\n"
+        f"system.is_supported = lambda v: {supported}\n"
+        "import kipi_entry\n"
+        f"open({str(out)!r}, 'w').write(json.dumps({{'path': sys.path,"
+        " 'PYTHONPATH': os.environ.get('PYTHONPATH')}))\n")
+    environ = dict(os.environ, PYTHONPATH=os.pathsep.join([str(dist), str(paths.KIPI_ROOT)]))
+    subprocess.run([sys.executable, "-c", code], cwd=str(paths.KIPI_ROOT), env=environ,
+                   check=True, timeout=60)
+    return dist, json.loads(out.read_text())
+
+
+def test_kicads_pythonpath_goes_before_anything_is_imported(tmp_path):
+    """Where KiPI runs in KiCad's Python (3.10 to 3.13), the system's folders go at once,
+    before KiPI imports anything that could come from them (#267)."""
+    dist, after = _start_entry(tmp_path, supported=True)
+    assert str(dist) not in after["path"] and after["PYTHONPATH"] is None
+    assert str(paths.KIPI_ROOT) in after["path"]
+
+
+def test_kicads_pythonpath_stays_for_the_handoff(tmp_path):
+    """Where KiCad's Python cannot run KiPI, its folders are that Python's own packages (wx
+    for the setup screen): they stay, and KiPI's own environment starts without them."""
+    dist, after = _start_entry(tmp_path, supported=False)
+    assert str(dist) in after["path"]
+
+
+class _FakeInstaller:
+    def __init__(self, uv, fail=False):
+        self.uv, self.fail, self.asked = uv, fail, []
+
+    @property
+    def tool(self):
+        return "uv" if self.uv else "pip"
+
+    def install(self, requirements=None, packages=(), options=()):
+        from kipi.launcher.install import InstallError
+        self.asked.append(list(packages))
+        if self.fail:
+            raise InstallError("No module named pip")
+
+
+def test_kipis_own_environment_gets_kicad_python(tmp_path, monkeypatch):
+    """The launcher sets KiPI's own environment up from requirements-standalone.txt, which
+    has no kicad-python: a plugin handed off to it stopped at "No module named 'kipy'"
+    (v1.0.3 on Linux with KiCad's Python 3.14). The handoff installs it there, with uv
+    first: an environment uv made has no pip ("No module named pip")."""
+    env, lines = tmp_path / "env", []
+    need = lambda e, r: ["kicad-python>=0.7.1"]          # noqa: E731
+    uv, pip = _FakeInstaller(["uv"]), _FakeInstaller(None)
+    assert plugin_setup.kicad_api_in(env, lines.append, need, [uv, pip])
+    assert uv.asked == [["kicad-python>=0.7.1"]] and pip.asked == []
+    assert "Installing what KiPI needs to talk to KiCad" in lines[0]
+    # uv fails: pip, after pip itself is put in.
+    ensured = []
+    monkeypatch.setattr(plugin_setup, "_ensure_pip", lambda e, log: ensured.append(e))
+    uv, pip = _FakeInstaller(["uv"], fail=True), _FakeInstaller(None)
+    assert plugin_setup.kicad_api_in(env, lines.append, need, [uv, pip])
+    assert pip.asked == [["kicad-python>=0.7.1"]] and ensured == [env]
+    # There already: nothing installed. Nothing works: False.
+    assert plugin_setup.kicad_api_in(env, lines.append, lambda e, r: [], [uv])
+    assert not plugin_setup.kicad_api_in(env, lines.append, need,
+                                         [_FakeInstaller(None, fail=True)])
+
+
+def test_pip_is_put_into_an_environment_without_it(tmp_path, monkeypatch):
+    calls = []
+
+    def call(cmd, **kw):
+        calls.append(cmd[1:3])
+        return 1 if cmd[2] == "pip" else 0               # no pip yet
+    monkeypatch.setattr(plugin_setup.subprocess, "call", call)
+    plugin_setup._ensure_pip(tmp_path, lambda t: None)
+    assert calls == [["-m", "pip"], ["-m", "ensurepip"]]
+
+
+def test_kicad_python_really_installs_into_an_environment_uv_made(tmp_path):
+    """The real thing, where uv is there: an environment made by uv (no pip), and the
+    plugin's requirements.txt installed into it. Needs the network."""
+    import shutil
+    from kipi.launcher.install import find_uv
+    uv = find_uv()
+    if not uv or not shutil.which("uv"):
+        pytest.skip("no uv here")
+    env = tmp_path / "venv"
+    subprocess.run([*uv, "venv", "--python", sys.executable, str(env)], check=True,
+                   capture_output=True)
+    out = subprocess.run([str(paths.env_python(env)), "-m", "pip", "--version"],
+                         capture_output=True)
+    assert out.returncode != 0                           # uv's environment: no pip
+    lines = []
+    if not plugin_setup.kicad_api_in(env, lines.append):
+        pytest.skip("could not install (offline?): " + " | ".join(lines[-2:]))
+    assert kicad_env.unmet_in(env, paths.KIPI_ROOT / "requirements.txt") == []
+
+
+def test_a_handoff_without_kicad_python_does_not_start_kipi(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
+    monkeypatch.setattr(plugin_setup, "kicad_api_in", lambda env, log: False)
+    started = []
+    monkeypatch.setattr(plugin_setup.subprocess, "call", lambda *a, **k: started.append(a) or 0)
+    assert plugin_setup.handoff(["e.py"], lambda t: None, lambda argv, ui: 0,
+                                version=(3, 14, 0)) == 2
+    assert not started
+
+
+def test_the_handoff_checks_kipis_own_environment_before_starting_kipi(tmp_path, monkeypatch):
+    """kicad-python goes into the environment KiPI is then started in, not elsewhere, and
+    only once the launcher has set that environment up."""
+    monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
+    order = []
+    monkeypatch.setattr(plugin_setup, "kicad_api_in",
+                        lambda env, log: order.append(("check", env)) or True)
+    monkeypatch.setattr(plugin_setup.subprocess, "call",
+                        lambda cmd, **k: order.append(("start", cmd[0])) or 0)
+    run = lambda argv, ui: order.append(("setup", None)) or 0     # noqa: E731
+    assert plugin_setup.handoff(["e.py"], lambda t: None, run, version=(3, 14, 0)) == 0
+    env = paths.env_dir()
+    assert order == [("setup", None), ("check", env), ("start", str(paths.env_python(env)))]
+
+
+def test_a_failed_setup_does_not_install_kicad_python(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
+    checked = []
+    monkeypatch.setattr(plugin_setup, "kicad_api_in", lambda env, log: checked.append(env))
+    assert plugin_setup.handoff(["e.py"], lambda t: None, lambda argv, ui: 3,
+                                version=(3, 14, 0)) == 3
+    assert checked == []
+
+
+def test_an_environment_that_cannot_be_asked_gets_every_requirement(tmp_path):
+    """unmet_in is None when the environment's Python could not be asked: install all of
+    requirements.txt rather than start KiPI without kipy."""
+    lines, inst = [], _FakeInstaller(["uv"])
+    assert plugin_setup.kicad_api_in(tmp_path, lines.append, lambda e, r: None, [inst])
+    want = deps.requirement_lines(paths.KIPI_ROOT / "requirements.txt")
+    assert inst.asked == [want] and any("kicad-python" in w for w in want)
+    assert "kicad-python" in lines[0]
+
+
+@pytest.mark.parametrize("uv", [["/bin/uv"], None])
+def test_the_installers_kicad_python_is_installed_with(tmp_path, monkeypatch, uv):
+    """uv first when there is one, then pip; only pip without. Each runs without KiCad's
+    PYTHONPATH and PYTHONHOME, with the environment named."""
+    from kipi.launcher import install
+    made = []
+
+    class Recording:
+        def __init__(self, python, env, on_line, uv=None, environ=None):
+            self.uv, self.environ = uv, environ
+            made.append(self)
+
+        tool = "x"
+
+        def install(self, requirements=None, packages=(), options=()):
+            raise InstallError("offline")
+    monkeypatch.setattr(install, "find_uv", lambda: uv)
+    monkeypatch.setattr(install, "Installer", Recording)
+    monkeypatch.setattr(plugin_setup, "_ensure_pip", lambda env, log: None)
+    monkeypatch.setenv("PYTHONPATH", "/usr/lib/python3/dist-packages")
+    monkeypatch.setenv("PYTHONHOME", "/kicad")
+    assert not plugin_setup.kicad_api_in(tmp_path, lambda t: None, lambda e, r: ["x"])
+    assert [m.uv for m in made] == ([uv, None] if uv else [None])
+    for m in made:
+        assert "PYTHONPATH" not in m.environ and "PYTHONHOME" not in m.environ
+        assert m.environ["VIRTUAL_ENV"] == str(tmp_path)
+
+
+def test_pip_that_is_there_is_left_alone(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(plugin_setup.subprocess, "call",
+                        lambda cmd, **kw: calls.append(cmd[1:3]) or 0)
+    plugin_setup._ensure_pip(tmp_path, lambda t: None)
+    assert calls == [["-m", "pip"]]
+
+
+def test_a_folder_beside_the_environment_is_not_inside_it(tmp_path):
+    """Only folders inside the running environment stay: one whose name merely starts with
+    the environment's (venv-system beside venv) goes like any of KiCad's."""
+    env, beside = tmp_path / "venv", tmp_path / "venv-system"
+    for d in (env, beside):
+        d.mkdir()
+    environ = {"PYTHONPATH": os.pathsep.join([str(env), str(beside)])}
+    path = [str(env), str(beside)]
+    assert system.drop_kicad_pythonpath(environ, path, prefix=str(env)) == [str(beside)]
+    assert path == [str(env)] and "PYTHONPATH" not in environ
+
+
+def test_kicad_python_really_installs_with_pip_into_an_environment_without_pip(tmp_path):
+    """The pip route for real: an environment with no pip (as uv makes them) gets pip from
+    ensurepip, then the plugin's requirements.txt. Needs the network."""
+    from kipi.launcher.install import Installer
+    env = tmp_path / "venv"
+    try:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True,
+                       capture_output=True, timeout=120)
+    except (subprocess.SubprocessError, OSError) as e:
+        pytest.skip(f"cannot make a venv here: {e}")
+    lines = []
+    inst = Installer(None, env, lines.append, uv=None, environ=kicad_env.pip_environ(env))
+    if not plugin_setup.kicad_api_in(env, lines.append, installers=[inst]):
+        pytest.skip("could not install (offline?): " + " | ".join(lines[-2:]))
+    assert any("ensurepip" in line for line in lines)
+    assert kicad_env.unmet_in(env, paths.KIPI_ROOT / "requirements.txt") == []

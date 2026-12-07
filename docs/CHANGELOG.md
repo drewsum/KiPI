@@ -36,6 +36,14 @@ milestones rather than versions that were ever set.
   make packages look installed when they were not. KiPI now drops those folders before
   it checks or imports its packages. On Linux the setup screen then opens as a Tk window
   or the desktop's dialogs instead of a wx window.
+- **The handed-off plugin can talk to KiCad** (#267, patch by @Petje-pat). The plugin
+  handed to KiPI's own environment (Linux with KiCad's Python 3.14, macOS with its 3.9)
+  stopped at `No module named 'kipy'`: that environment is set up from
+  `requirements-standalone.txt`, which has no kicad-python. The handoff now installs the
+  plugin's `requirements.txt` there first, with uv and otherwise pip (adding pip with
+  `ensurepip` to an environment uv made, which has none), and does not start KiPI if that
+  fails. KiCad's `PYTHONPATH` is now dropped as soon as `kipi_entry.py` loads, where no
+  handoff follows, and folders inside the running environment are never dropped.
 
 ## 1.0.2
 

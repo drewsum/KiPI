@@ -158,7 +158,7 @@ def drop_kicad_python_vars(environ=None) -> None:
 
 
 def drop_kicad_pythonpath(environ=None, path: Optional[List[str]] = None,
-                          keep: Sequence[str] = ()) -> List[str]:
+                          keep: Sequence[str] = (), prefix: Optional[str] = None) -> List[str]:
     """Take KiCad's PYTHONPATH out of ``environ`` and its folders out of ``path`` (this
     process's environment and ``sys.path``), except the folders in ``keep``; return the
     folders taken out.
@@ -168,12 +168,21 @@ def drop_kicad_pythonpath(environ=None, path: Optional[List[str]] = None,
     system's numpy and the rest hide KiPI's: built for another Python they do not load,
     and for the same one they may be versions KiPI's other packages were not built
     against. They also make packages look installed that are not (#267). ``keep`` is
-    KiPI's own folder, which the handoff passes on in PYTHONPATH."""
+    KiPI's own folder, which the handoff passes on in PYTHONPATH.
+
+    A folder inside the environment this Python runs in (``prefix``, default
+    ``sys.prefix``) stays: should KiCad list the plugin environment's own site-packages in
+    PYTHONPATH too, taking it out would take kicad-python and KiPI's packages with it."""
     environ = os.environ if environ is None else environ
     path = sys.path if path is None else path
     kept = {os.path.realpath(p) for p in keep}
+    own = os.path.realpath(sys.prefix if prefix is None else prefix)
+
+    def ours(p: str) -> bool:
+        real = os.path.realpath(p)
+        return real in kept or real == own or real.startswith(own + os.sep)
     injected = [p for p in environ.pop("PYTHONPATH", "").split(os.pathsep)
-                if p and os.path.realpath(p) not in kept]
+                if p and not ours(p)]
     foreign = {os.path.realpath(p) for p in injected}
     if foreign:
         path[:] = [p for p in path if not p or os.path.realpath(p) not in foreign]
