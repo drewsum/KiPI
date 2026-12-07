@@ -6,6 +6,16 @@ milestones rather than versions that were ever set.
 
 ## 1.0.3
 
+### Added
+- **[AGENTS.md](../AGENTS.md): a guide for AI agents writing a board's setup file**
+  (#268), linked from the README. It describes every key of `<board>.kipi-setup.yml`
+  (VRMs, loads, series links, SPICE models, capacitor models, probes and targets, package
+  models, mesh, via, thermal and AC settings, Coupled Noise aggressors and victims), the
+  load and capacitor model files, and where on a datasheet to find each value: load
+  currents and tolerances, regulator accuracy, efficiency and loop bandwidth, bead and
+  switch resistances, capacitor ESL and ESR, target impedance. It includes scripts to
+  list a board's pins, embed a SPICE model and check a setup against the board.
+
 ### Fixed
 - **Stackup table columns fit their values and can be resized.** Certain thickness
   values and their units were cut off, because the columns were sized to their headers
