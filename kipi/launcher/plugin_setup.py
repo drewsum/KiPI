@@ -231,7 +231,8 @@ def main(argv: Optional[List[str]] = None, ui=None) -> int:
               + (f"; {plan.note}" if plan.note else "") + "): "
               + ", ".join(f"{p.name} {p.version}" for p in plan.packages))
     summary = Summary(why, python, env, plan, pardiso_ok, pardiso_why,
-                      previous.pardiso if previous else pardiso_ok, intro=intro(why))
+                      previous.pardiso if previous else pardiso_ok, intro=intro(why),
+                      pypeec=bool(previous and previous.pypeec))
     choice = ui.confirm(summary)
     if choice is None:
         log.write("Canceled")

@@ -1084,15 +1084,6 @@ class NoisePanel(QWidget, PartSelection):
         self.spin_window = _spin(0.2, 50, s.window_mm, 1, " mm", 0.5)
         self.chk_board = QCheckBox("Board model")
         self.chk_board.setChecked(s.board_model)
-        from kipi.noise import peec
-        self.cmb_loop = QComboBox()
-        self.cmb_loop.addItem("Fast estimate", "fast")
-        self.cmb_loop.addItem("PEEC (PyPEEC)", "peec")
-        if not peec.available():
-            self.cmb_loop.model().item(1).setEnabled(False)
-        self.cmb_loop.setCurrentIndex(max(self.cmb_loop.findData(s.loop_solver), 0))
-        self.spin_peec_cell = _spin(0.05, 1.0, s.peec_cell_mm, 2, " mm", 0.05)
-        self.spin_peec_cell.setEnabled(s.loop_solver == "peec")
         self.spin_fpd = QSpinBox()
         self.spin_fpd.setRange(2, 100)
         self.spin_fpd.setValue(s.field_per_decade)
@@ -1104,8 +1095,6 @@ class NoisePanel(QWidget, PartSelection):
         f.addRow("Coupling window", self.spin_window)
         f.addRow(self.chk_board)
         f.addRow("Field solves per decade", self.spin_fpd)
-        f.addRow("Hot loop", self.cmb_loop)
-        f.addRow("PEEC cell", self.spin_peec_cell)
         self.spin_radius = _spin(RADIUS_MIN_MM, RADIUS_MAX_MM, s.scan_radius_mm, 1, " mm", 1)
         self.spin_top = QSpinBox()
         self.spin_top.setRange(1, 1000)
@@ -1185,25 +1174,6 @@ class NoisePanel(QWidget, PartSelection):
         tip(f, self.spin_fpd, "Copper (field) solves per decade of the harmonics; the board's "
                               "response in between is interpolated, as in AC mode's sweep",
             ("interp", "solve"))
-        tip(f, self.cmb_loop, "How the hot loop's inductance and resistance are found. Fast "
-                              "estimate: each capacitor's loop (traced through the copper "
-                              "with the board model, else straight between the pads), the "
-                              "capacitors' branches in parallel. PEEC: the copper of the hot "
-                              "rail, the switch node and ground, from the devices' layer to "
-                              "the plane under them, is solved with PyPEEC as a voxel model "
-                              "between the pads, and closed through the parts (the switch's "
-                              "Rds(on) and package inductance, each capacitor's ESR and ESL), "
-                              "with a test port across the low-side switch: the loop's "
-                              "impedance from 100 kHz to 100 MHz, the capacitors' sharing of "
-                              "the current, and its current density (Fields in 3D). It "
-                              "takes seconds to minutes and needs PyPEEC installed "
-                              "(pip install pypeec).")
-        tip(f, self.spin_peec_cell, "The PEEC voxels' side in the board plane. Smaller is more "
-                                    "accurate and slower (0.1 mm: minutes). It is reduced "
-                                    "below the smallest gap between the loop's nets, which "
-                                    "the voxels would otherwise short.")
-        self.cmb_loop.currentIndexChanged.connect(self._settings_changed)
-        self.spin_peec_cell.valueChanged.connect(self._settings_changed)
         self.chk_board.toggled.connect(self._settings_changed)
         self.chk_board.toggled.connect(self.spin_fpd.setEnabled)
         for wdg in (self.spin_fmax, self.spin_harm, self.spin_periods, self.spin_dead,
@@ -1222,9 +1192,6 @@ class NoisePanel(QWidget, PartSelection):
         s.window_mm = self.spin_window.value()
         s.board_model = self.chk_board.isChecked()
         s.field_per_decade = self.spin_fpd.value()
-        s.loop_solver = self.cmb_loop.currentData() or "fast"
-        s.peec_cell_mm = self.spin_peec_cell.value()
-        self.spin_peec_cell.setEnabled(s.loop_solver == "peec")
         s.scan_radius_mm = self.spin_radius.value()
         s.scan_top_n = self.spin_top.value()
         s.scan_preset = self.cmb_scan_type.currentData() or s.scan_preset
@@ -1250,13 +1217,6 @@ class NoisePanel(QWidget, PartSelection):
         self.chk_board.blockSignals(True)
         self.chk_board.setChecked(s.board_model)
         self.chk_board.blockSignals(False)
-        for w in (self.cmb_loop, self.spin_peec_cell):
-            w.blockSignals(True)
-        self.cmb_loop.setCurrentIndex(max(self.cmb_loop.findData(s.loop_solver), 0))
-        self.spin_peec_cell.setValue(s.peec_cell_mm)
-        self.spin_peec_cell.setEnabled(s.loop_solver == "peec")
-        for w in (self.cmb_loop, self.spin_peec_cell):
-            w.blockSignals(False)
         self.spin_fpd.setEnabled(s.board_model)
         for w, on in ((self.chk_scan, s.scan),):
             w.blockSignals(True)
@@ -1618,7 +1578,6 @@ class NoisePanel(QWidget, PartSelection):
         from kipi.noise.viz import field_choices
         has = result is not None and getattr(result, "fields", None) is not None \
             and (field_choices(result, "H") or field_choices(result, "E"))
-        has = has or bool(field_choices(result, "J"))
         self.fields_row.setVisible(bool(has))
         ticked = set(self._ticked(self.lst_fields)) if self.lst_fields.count() else None
         self._fill_field_list(ticked)
@@ -1628,11 +1587,6 @@ class NoisePanel(QWidget, PartSelection):
         from kipi.noise.viz import field_choices
         kind = self.cmb_field.currentData() or "off"
         choices = field_choices(self.result, kind) if self.fields_row.isVisibleTo(self) else []
-        if kind == "J" and ticked is None and choices:
-            # The current density: the top layer at the highest frequency to start with.
-            first = choices[0][0].split(":")[:3]
-            top_f = max(float(k.split(":")[3]) for k, _ in choices)
-            ticked = {f"{':'.join(first)}:{top_f:g}"}
         self.lst_fields.blockSignals(True)
         self.lst_fields.clear()
         for key, text in choices:
@@ -1647,9 +1601,6 @@ class NoisePanel(QWidget, PartSelection):
         self._fields_changed()
 
     def _field_kind_changed(self, *_):
-        kind = self.cmb_field.currentData() or "off"
-        self.spin_field_h.setEnabled(kind != "J")       # J is on the copper, not over it
-        self.chk_animate.setEnabled(kind != "J")
         self._fill_field_list()             # another kind: its own sources, all on
 
     def _field_request(self):

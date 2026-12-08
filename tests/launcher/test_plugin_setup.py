@@ -466,7 +466,8 @@ def test_linux_asks_about_pardiso_too(tmp_path):
     ui, ran = _native("zenity")
     s = _summary(tmp_path)
     s.pardiso_offered = True
-    assert ui.confirm(s) is True and len(ran) == 2
+    assert ui.confirm(s) is True and len(ran) == 3            # and about PyPEEC
+    assert s.pypeec and "Loop impedance" in ran[2][4]
     assert ran[0][:2] == ["zenity", "--question"] and question_text(s) in ran[0][4]
     ui, ran = _native("kdialog", returncode=1)
     assert ui.confirm(s) is None and ran[0][3] == "--yesno"

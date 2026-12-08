@@ -8,7 +8,10 @@ from typing import Callable, Optional
 
 from kipi.launcher import deps
 from kipi.launcher.install import Canceled
-from kipi.launcher.setup_env import PARDISO_CONS, PARDISO_PROS, PARDISO_TITLE, Summary
+from kipi.launcher.setup_env import (
+    PARDISO_CONS, PARDISO_PROS, PARDISO_TITLE, PYPEEC_CONS, PYPEEC_LINE, PYPEEC_PROS,
+    PYPEEC_TITLE, Summary,
+)
 from kipi.launcher.state import State
 
 
@@ -58,6 +61,16 @@ class ConsoleUI:
         else:
             w(f"PARDISO, the optional faster solver, is not available here: "
               f"{s.pardiso_why_not}.")
+        w("")
+        w(PYPEEC_TITLE + ": " + PYPEEC_LINE)
+        for label, items in (("+", PYPEEC_PROS), ("-", PYPEEC_CONS)):
+            for item in items:
+                w(textwrap.fill(item, 88, initial_indent=f"  {label} ",
+                                subsequent_indent="    "))
+        answer = self._yes("Install PyPEEC too?", s.pypeec)
+        if answer is None:
+            return None
+        s.pypeec = answer
         w("")
         go = self._yes("Set up KiPI now?", True)
         return pardiso if go else None

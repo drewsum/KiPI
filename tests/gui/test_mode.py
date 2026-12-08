@@ -33,9 +33,9 @@ def _mode(w, key) -> QRadioButton:
 def test_mode_buttons_are_last_on_the_toolbar(window):
     tb = window.findChild(QToolBar)
     widgets = [tb.widgetForAction(a) for a in tb.actions()]
-    tail = widgets[-4:]
+    tail = widgets[-5:]
     assert isinstance(tail[0], QLabel) and tail[0].text().strip() == "Mode:"
-    assert [rb.text() for rb in tail[1:]] == ["DC", "AC", "Noise"]
+    assert [rb.text() for rb in tail[1:]] == ["DC", "AC", "Noise", "Loop"]
 
 
 def test_dc_is_the_default(window):
@@ -57,6 +57,24 @@ def test_ac_swaps_the_setup_panel_and_dc_brings_it_back(window):
     assert window.setup_stack.currentWidget() is window.solve_panel
     assert window.solve_panel.setup is setup          # the DC setup was kept
     assert "DC" in window.act_open_results.toolTip()
+
+
+def test_loop_mode_has_its_own_panel_and_plot(window):
+    """Loop impedance: its setup panel (capacitors shared, no VRMs), its plot tab, and
+    Ctrl+4."""
+    _mode(window, "loop").setChecked(True)
+    assert window.mode == "loop"
+    assert window.setup_stack.currentWidget() is window.loop_panel
+    assert window.solve_dock.windowTitle() == "Loop impedance setup"
+    tabs = window.loop_panel.tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == [
+        "Capacitors", "Loop parts", "Probes", "Sweep", "PEEC"]
+    views = window.views
+    shown = [views.tabText(i) for i in range(views.count())
+             if not hasattr(views, "isTabVisible") or views.isTabVisible(i)]
+    assert "Loop impedance" in shown and "Impedance" not in shown
+    assert "Ctrl+4" in _mode(window, "loop").toolTip()
+    _mode(window, "dc").setChecked(True)
 
 
 def test_mode_does_not_change_while_a_task_runs(window, monkeypatch):

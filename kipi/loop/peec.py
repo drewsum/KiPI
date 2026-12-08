@@ -1,13 +1,16 @@
-"""Board N-port extraction with PyPEEC (optional dependency) and the small circuit solve
-that closes a loop through lumped parts: loop impedance and HF current density.
+"""Board N-port extraction with PyPEEC (an optional dependency) and the small circuit solve
+that closes a loop through lumped parts: the impedance at the loop's probes and the HF
+current density.
 
 1. **Board N-port.** The copper of the chosen nets on the chosen layers, cropped to a box,
    becomes a voxel layer stack (PyPEEC's shape mesher; vias as copper columns). Every
    terminal (a part's pads on one net) is a source; per net one is the reference (0 V), the
-   others are driven with 1 A in turn, which gives the impedance matrix between the pads.
-2. **Circuit.** Parts are lumped R + jωL (+ 1/jωC) between terminals and the test port a
-   1 A source; a small MNA solve with the board's Z(f) gives the port impedance and the
-   terminal currents, whose superposition of PyPEEC fields is the loop's current density.
+   others are driven with 1 A in turn, which gives the impedance matrix between the pads,
+   the couplings between every pair of them included.
+2. **Circuit.** Parts are lumped impedances between terminals and each probe a 1 A source
+   in turn; a small MNA solve with the board's Z(f) gives the probes' impedance matrix
+   and the terminal currents, whose superposition of PyPEEC fields is the loop's current
+   density.
 
 PyPEEC is quasi-magnetostatic (no capacitance between conductors), FFT-accelerated voxel
 PEEC (T. Guillod, https://pypeec.otvam.ch). Units: mm in, SI into PyPEEC.
@@ -18,7 +21,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import shapely
@@ -49,14 +52,19 @@ class Terminal:
 
 @dataclass
 class Lumped:
+    """A part between terminals ``a`` and ``b``: R + jωL (+ 1/jωC), or ``zf``, its
+    impedance as a function of frequency (Hz), when given."""
     name: str
     a: Terminal
     b: Terminal
     r: float = 0.0                # Ω
     l: float = 0.0                # H
     c: Optional[float] = None     # F (None: no series capacitor)
+    zf: Optional[Callable[[float], complex]] = None
 
     def z(self, f: float) -> complex:
+        if self.zf is not None:
+            return complex(self.zf(f))
         w = 2 * math.pi * f
         return self.r + 1j * w * self.l + (1 / (1j * w * self.c) if self.c and f > 0 else 0)
 
@@ -388,65 +396,97 @@ def _assign_layers(z_mm: np.ndarray, stack: list, dz: float) -> np.ndarray:
 
 # ----------------------------------------------------------------------------- circuit
 
+# Every node is tied to the first probe's minus node through this conductance (S), so a
+# net no part joins to the rest does not leave the circuit singular: a probe on it reads
+# an impedance of the order of its inverse, which says it is open.
+G_MIN = 1e-9
+
+
 @dataclass
 class Result:
+    """The circuit at one frequency ``f``: ``z`` the probes' impedance matrix (P, P), and
+    per probe driven with 1 A (the last axis) the current into each board port (N, P) and
+    each part (E, P)."""
     f: float
-    z: complex                    # port impedance
-    i_ports: np.ndarray           # current into each board port (A, for 1 A at the test port)
-    i_parts: Dict[str, complex]
+    z: np.ndarray
+    i_ports: np.ndarray
+    i_parts: np.ndarray
+    part_names: List[str]
 
 
-def circuit(b: Board, parts: Sequence[Lumped], port: Port) -> List[Result]:
-    nodes = list(dict.fromkeys(b.terminals))
+def board_z(b: Board, f: float) -> np.ndarray:
+    """The board's N-port Z at ``f``: solved there, or R and L interpolated in log f between
+    the frequencies solved (flat outside them)."""
+    if f in b.Z:
+        return b.Z[f]
+    fs = np.array(sorted(b.Z))
+    if len(fs) == 1:
+        z0 = b.Z[fs[0]]
+        return z0.real + 1j * z0.imag * f / fs[0]
+    lf = np.log10(fs)
+    x = min(max(math.log10(f), lf[0]), lf[-1])
+    k = int(np.clip(np.searchsorted(lf, x) - 1, 0, len(fs) - 2))
+    t = (x - lf[k]) / (lf[k + 1] - lf[k])
+    za, zb = b.Z[fs[k]], b.Z[fs[k + 1]]
+    r = (1 - t) * za.real + t * zb.real
+    lh = (1 - t) * za.imag / (2 * math.pi * fs[k]) + t * zb.imag / (2 * math.pi * fs[k + 1])
+    return r + 2j * math.pi * f * lh
+
+
+def circuit(b: Board, parts: Sequence[Lumped], probes: Sequence[Port],
+            freqs: Optional[Sequence[float]] = None) -> List[Result]:
+    """The probes' impedance matrix with the board's copper closed through ``parts``, at
+    ``freqs`` (the board's own when None). A probe not driven is open."""
+    freqs = list(b.freqs if freqs is None else freqs)
+    nodes = list(dict.fromkeys([*b.terminals, *(t for p in parts for t in (p.a, p.b)),
+                                *(t for p in probes for t in (p.plus, p.minus))]))
     idx = {t: i for i, t in enumerate(nodes)}
-    gnd = idx[port.minus]
+    gnd = idx[probes[0].minus]
     keep = [i for i in range(len(nodes)) if i != gnd]
     col = {n: k for k, n in enumerate(keep)}
-    N, E, K = len(b.ports), len(parts), len(keep)
+    N, E, K, P = len(b.ports), len(parts), len(keep), len(probes)
+    n = K + N + E
+
+    def stamp(A, row_or_col, a, c, v, rows=True):
+        for node, s in ((a, 1), (c, -1)):
+            if node in col:
+                if rows:
+                    A[col[node], row_or_col] += s * v
+                else:
+                    A[row_or_col, col[node]] += s * v
+
+    # The frequency-independent part of the matrix: KCL and the branch voltages.
+    A0 = np.zeros((n, n), complex)
+    for k, t in enumerate(b.ports):
+        a, r = idx[t], idx[b.refs[b.net_of[t]]]
+        stamp(A0, K + k, a, r, 1.0)                     # KCL: the port current
+        stamp(A0, K + k, a, r, 1.0, rows=False)         # φ_k − φ_ref − Σ Z i = 0
+    for e, p in enumerate(parts):
+        a, c = idx[p.a], idx[p.b]
+        stamp(A0, K + N + e, a, c, 1.0)
+        stamp(A0, K + N + e, a, c, 1.0, rows=False)     # φ_a − φ_b − Z_e i_e = 0
+    for i in keep:
+        A0[col[i], col[i]] += G_MIN
+    rhs = np.zeros((n, P), complex)
+    for j, pr in enumerate(probes):
+        for node, s in ((idx[pr.plus], 1.0), (idx[pr.minus], -1.0)):
+            if node in col:
+                rhs[col[node], j] += s
     out = []
-    for f in b.freqs:
-        n = K + N + E
-        A = np.zeros((n, n), complex)
-        rhs = np.zeros(n, complex)
-        # KCL rows 0..K-1: currents leaving each node = injected
-        for k, t in enumerate(b.ports):
-            a, r = idx[t], idx[b.refs[b.net_of[t]]]
-            if a in col:
-                A[col[a], K + k] += 1
-            if r in col:
-                A[col[r], K + k] -= 1
+    for f in freqs:
+        A = A0.copy()
+        A[K:K + N, K:K + N] -= board_z(b, f)
         for e, p in enumerate(parts):
-            a, c = idx[p.a], idx[p.b]
-            if a in col:
-                A[col[a], K + N + e] += 1
-            if c in col:
-                A[col[c], K + N + e] -= 1
-        rhs[col[idx[port.plus]]] = 1.0
-        # board rows: φ_k - φ_ref - Σ Z i = 0
-        for k, t in enumerate(b.ports):
-            row = K + k
-            a, r = idx[t], idx[b.refs[b.net_of[t]]]
-            if a in col:
-                A[row, col[a]] += 1
-            if r in col:
-                A[row, col[r]] -= 1
-            A[row, K:K + N] -= b.Z[f][k]
-        # part rows: φ_a - φ_b - Z_e i_e = 0
-        for e, p in enumerate(parts):
-            row = K + N + e
-            a, c = idx[p.a], idx[p.b]
-            if a in col:
-                A[row, col[a]] += 1
-            if c in col:
-                A[row, col[c]] -= 1
-            A[row, K + N + e] -= p.z(f)
+            A[K + N + e, K + N + e] -= p.z(f)
         x = np.linalg.solve(A, rhs)
-        out.append(Result(f, complex(x[col[idx[port.plus]]]), x[K:K + N],
-                          {p.name: complex(x[K + N + e]) for e, p in enumerate(parts)}))
+        phi = np.vstack([x[:K], np.zeros((1, P), complex)])     # the ground node last
+        at = {t: (col[i] if i in col else K) for t, i in idx.items()}
+        z = np.array([phi[at[pr.plus]] - phi[at[pr.minus]] for pr in probes])
+        out.append(Result(f, z, x[K:K + N], x[K + N:], [p.name for p in parts]))
     return out
 
 
-def current_density(b: Board, r: Result) -> np.ndarray:
-    """|J| per voxel (A/mm², complex vector summed then magnitude) for a circuit result."""
-    Jv = np.tensordot(r.i_ports, b.J[r.f], axes=(0, 0))       # (n_vox, 3)
-    return np.sqrt((np.abs(Jv) ** 2).sum(axis=1))
+def current_density(b: Board, r: Result, probe: int = 0) -> np.ndarray:
+    """The complex current density per voxel (n_vox, 3), A/mm², with ``probe`` driven by
+    1 A, at one of the board's own frequencies."""
+    return np.tensordot(r.i_ports[:, probe], b.J[r.f], axes=(0, 0))

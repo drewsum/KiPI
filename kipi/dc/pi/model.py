@@ -22,6 +22,9 @@ what the user kept, and nothing is inferred at solve time:
 * **Coupled Noise setup** (:mod:`kipi.noise.model`): aggressors (a switching VRM's
   frequency, edges and power parts) and their settings. It uses the VRMs and the
   capacitor models above.
+* **Loop impedance setup** (:mod:`kipi.loop.model`, the ``loop:`` block): the parts that
+  close a loop between nets, the probes it is looked into from, and its PEEC settings.
+  It uses the capacitor models above.
 
 Pins are referenced by footprint reference + pad numbers on a net, so a setup
 survives re-extracting the board from KiCad (pad ids are not stable across sessions).
@@ -48,6 +51,7 @@ from kipi.noise.model import (
     Aggressor, NoiseSettings, Victim, aggressor_from_dict, settings_from_dict as noise_settings,
     victim_from_dict,
 )
+from kipi.loop.model import LoopSetup, loop_from_dict, loop_to_dict
 
 FORMAT_VERSION = 2
 VRM_KINDS = ("source", "ldo", "smps", "isolated")
@@ -434,6 +438,8 @@ class PISetup:
     aggressors: List[Aggressor] = field(default_factory=list)
     victims: List[Victim] = field(default_factory=list)
     noise: NoiseSettings = field(default_factory=NoiseSettings)
+    # Loop impedance analysis
+    loop: LoopSetup = field(default_factory=LoopSetup)
 
     def pin_nets(self) -> set:
         """Nets the VRMs, loads, series links and probes have pins on."""
@@ -442,6 +448,7 @@ class PISetup:
         refs += [r for k in self.links for r in (k.side_a, k.side_b, *k.more_sides) if r]
         refs += [r for p in self.probes for r in (p.rail, p.ground) if r]
         refs += self._aggressor_pins()
+        refs += self.loop.pin_refs()
         return {r.net for r in refs}
 
     def part_refs(self) -> set:
@@ -450,6 +457,7 @@ class PISetup:
         refs += [r for ld in self.loads for r in (ld.supply, ld.ground) if r]
         refs += [r for k in self.links for r in (k.side_a, k.side_b, *k.more_sides) if r]
         refs += self._aggressor_pins()
+        refs += self.loop.pin_refs()
         out = {r.ref for r in refs} | {ref for m in self.caps for ref in m.refs}
         out |= {ph.inductor for a in self.aggressors for ph in a.phases}
         out |= {k.ref for k in self.packages}
@@ -470,6 +478,7 @@ class PISetup:
             k.pop("temp_c")
         for m in d["caps"]:
             m.pop("temp_c")
+        d["loop"] = loop_to_dict(self.loop)
         d["format_version"] = FORMAT_VERSION
         return d
 
@@ -534,6 +543,7 @@ class PISetup:
                         for a in d.get("aggressors", [])],
             victims=[victim_from_dict(v, pin) for v in d.get("victims", [])],
             noise=noise_settings(d.get("noise", {})),
+            loop=loop_from_dict(d.get("loop"), pin, _link),
         )
 
     def save(self, path) -> Path:

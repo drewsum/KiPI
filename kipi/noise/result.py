@@ -146,18 +146,17 @@ class NoiseResult:
                     if h.f_ring_hz else "no ringing")
             how = ("traced through the copper" if getattr(h, "traced", False)
                    else "straight between the pads")
-            if getattr(h, "peec", None) is not None:
+            if getattr(h, "loop_probe", ""):
                 fast = h.loop_l_fast_h
-                how = ("solved with PEEC" + (f"; the fast estimate gives {fast * 1e9:.3g} nH"
-                                              if fast is not None else ""))
+                how = (f"from Loop impedance mode's probe {h.loop_probe}"
+                       + (f"; the fast estimate gives {fast * 1e9:.3g} nH"
+                          if fast is not None else ""))
             lines.append(
                 f"Phase {h.phase}: hot loop {h.loop_l_h * 1e9:.3g} nH "
                 f"(package {h.package_l_h * 1e9:.3g} nH, {how}), switch node "
                 f"{h.c_sw_f * 1e12:.4g} pF to ground (Coss {h.coss_f * 1e12:.4g} pF"
                 f"{' assumed' if h.coss_default else ''} + copper "
                 f"{h.c_copper_f * 1e12:.3g} pF), R {h.r_loop_ohm * 1e3:.3g} mΩ; {ring}")
-            if getattr(h, "peec", None) is not None:
-                lines += [f"Phase {h.phase}: {x}" for x in h.peec.lines()]
             if 0 < h.phase <= len(wf.phases) and wf.phases[h.phase - 1].edges:
                 lines.append(f"Phase {h.phase}: {wf.phases[h.phase - 1].edges}")
         if self.board_note:

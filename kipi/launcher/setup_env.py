@@ -15,7 +15,7 @@ from typing import Callable, Optional, Sequence, Union
 from kipi import __version__
 from kipi.launcher import deps
 from kipi.launcher.install import (
-    PARDISO_PACKAGES, Canceled, InstallError, Installer, find_uv, remove_env,
+    PARDISO_PACKAGES, PYPEEC_PACKAGES, Canceled, InstallError, Installer, find_uv, remove_env,
 )
 from kipi.launcher.paths import env_python
 from kipi.launcher.state import State, load, save
@@ -33,6 +33,16 @@ PARDISO_CONS = [
     "Small boards gain little.",
     "Intel x86-64 only; KiPI falls back to SciPy's solver if it ever fails to load.",
 ]
+PYPEEC_TITLE = "PyPEEC, the solver for Loop impedance mode (optional)"
+PYPEEC_PROS = [
+    "Loop impedance mode: the inductance and resistance of a current loop across several "
+    "nets, such as a switcher's commutation loop, and its current density on the copper.",
+]
+PYPEEC_CONS = [
+    "Large: PyPEEC needs all of Qt for Python and rasterio, several hundred MB.",
+    "The DC, AC and Coupled Noise modes do not use it.",
+]
+PYPEEC_LINE = "adds PyPEEC, Qt for Python's add-ons and rasterio (several hundred MB)"
 
 
 @dataclass
@@ -48,6 +58,8 @@ class Summary:
     # The first line of the screen; empty for KiPI's own environment's. KiCad's plugin
     # environment for KiPI says so instead (#7).
     intro: str = ""
+    # Install PyPEEC too: what was chosen last time, until the setup screen's tick sets it.
+    pypeec: bool = False
 
     def intro_text(self) -> str:
         return self.intro or (f"KiPI needs to set up its own Python environment: "
@@ -133,12 +145,18 @@ def perform(summary: Summary, pardiso: bool, data: Path, requirements: Path,
                      f"{summary.python.version_text}, {inst.tool})")
                 inst.create_env()
             line("Installing KiPI's packages")
-            inst.install(requirements, [deps.PARDISO] if pardiso else [])
+            extras = ([deps.PARDISO] if pardiso else []) + ([deps.PYPEEC] if summary.pypeec
+                                                            else [])
+            inst.install(requirements, extras)
             if not pardiso and previous is not None and previous.pardiso:
                 line("Removing PARDISO")
                 inst.uninstall([p.name for p in summary.plan.pardiso] or PARDISO_PACKAGES)
+            if not summary.pypeec and previous is not None and previous.pypeec:
+                line("Removing PyPEEC")
+                inst.uninstall(PYPEEC_PACKAGES)
             result = State(requirements_hash=deps.requirements_hash(requirements),
-                           pardiso=pardiso, python=summary.python.version_text,
+                           pardiso=pardiso, pypeec=summary.pypeec,
+                           python=summary.python.version_text,
                            kipi_version=__version__, installed=time.strftime("%Y-%m-%dT%H:%M:%S"),
                            tool=inst.tool)
             save(env, result)

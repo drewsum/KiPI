@@ -1182,6 +1182,9 @@ class LoadEditor(_Editor):
 
 
 class LinkEditor(_Editor):
+    """A series link's sides and values. ``mode``: "dc" (the ESL grayed out), "ac", or
+    "loop" (a Loop impedance part, :class:`kipi.loop.gui.panel.LoopPartEditor`)."""
+
     def __init__(self, panel, parent=None, mode: str = "dc"):
         super().__init__(panel, parent)
         self.mode = mode
@@ -1295,11 +1298,11 @@ class LinkEditor(_Editor):
         hint.setStyleSheet("color: #999;")
         f.addRow(hint)
         self._watch(self.name, self.r, self.esl)
-        _gray((self.esl, self.btn_esl_package, self.btn_esl_bead), mode == "ac",
+        _gray((self.esl, self.btn_esl_package, self.btn_esl_bead), mode in ("ac", "loop"),
               "Used by the AC analysis only")
         self._legend(unused=mode == "dc")
         self._mark({self.name: REQUIRED, self.a: REQUIRED, self.b: REQUIRED, self.r: REQUIRED,
-                    self.esl: OPTIONAL if mode == "ac" else UNUSED})
+                    self.esl: OPTIONAL if mode in ("ac", "loop") else UNUSED})
 
     def _esl_from_package(self):
         k = self.obj
@@ -1381,7 +1384,7 @@ class LinkEditor(_Editor):
         free = not k.uses_spice
         self.r.setEnabled(free)
         for w in (self.esl, self.btn_esl_package, self.btn_esl_bead):
-            w.setEnabled(free and self.mode == "ac")
+            w.setEnabled(free and self.mode in ("ac", "loop"))
 
     def _estimated(self, text: str):
         self.lbl_esl.setText(text)

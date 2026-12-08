@@ -1,0 +1,595 @@
+"""The Loop impedance setup panel, shown in the setup dock in Loop mode.
+
+It edits the same :class:`~kipi.dc.pi.model.PISetup` as the other panels: the capacitor
+models are shared with AC and Coupled Noise; the loop parts, probes and settings are the
+setup's ``loop:`` block (:mod:`kipi.loop.model`). There is no VRM: the loop is looked into
+from its probes, with every source off.
+"""
+
+from __future__ import annotations
+
+import html
+from typing import Dict, List, Optional
+
+import numpy as np
+from qtpy.QtCore import Qt, Signal
+from qtpy.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from kipi.ac.gui.caps import add_file_buttons, describe_cap, models_from_values, new_cap
+from kipi.ac.gui.panel import CapEditor
+from kipi.ac.gui.plot import _eng, _eng_hz
+from kipi.core.model.board import BoardSnapshot
+from kipi.core.model.nets import classify_nets, sorted_nets
+from kipi.dc.gui.pi_panel import (
+    REQUIRED, ItemList, LinkEditor, PartSelection, _Editor, _spin, _unique, new_link,
+    parts_on_net, tip,
+)
+from kipi.dc.pi.model import PinRef, PISetup
+from kipi.loop import INSTALL_HINT, available
+from kipi.loop.model import PART_STATES, LoopPart, LoopProbe
+from kipi.loop.solver import validate_loop
+
+TITLE = "Loop impedance setup"
+
+
+class LoopPartEditor(LinkEditor):
+    """A loop part: a series link's sides and values (the same editor), and its state."""
+
+    def __init__(self, panel, parent=None):
+        super().__init__(panel, parent, mode="loop")
+        self.part: Optional[LoopPart] = None
+        self.cmb_state = QComboBox()
+        for key, label in PART_STATES:
+            self.cmb_state.addItem(label, key)
+        self.form.insertRow(1, "State", self.cmb_state)
+        tip(self.form, self.cmb_state,
+            "How the solve takes the part. On: its resistance (a FET's Rds(on)) and "
+            "inductance (its package's, from the datasheet or its SPICE model) between side A "
+            "and side B, as a switch that conducts. Short: 0 Ω. Open: left out of the loop "
+            "(kept in the setup).")
+        self.cmb_state.currentIndexChanged.connect(self._state_changed)
+        hint = QLabel("A part that closes the loop between two nets: the high-side FET that "
+                      "is on during the edge (drain pins on side A, source pins on side B), a "
+                      "jumper, a snubber's resistor. Capacitors come from their models "
+                      "(Capacitors tab).")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #999;")
+        self.form.addRow(hint)
+
+    def load(self, obj):
+        self.part = obj
+        self.cmb_state.blockSignals(True)
+        self.cmb_state.setCurrentIndex(max(self.cmb_state.findData(obj.state), 0))
+        self.cmb_state.blockSignals(False)
+        super().load(obj.link)
+        self._values_enabled()
+
+    def _values_enabled(self):
+        on = self.part is not None and self.part.state == "on"
+        self.r.setEnabled(on and not self.part.link.uses_spice)
+        for w in (self.esl, self.btn_esl_package, self.btn_esl_bead, self.btn_spice,
+                  self.chk_spice):
+            w.setEnabled(on)
+
+    def _state_changed(self, _i):
+        if self.part is None:
+            return
+        self.part.state = self.cmb_state.currentData() or "on"
+        self._values_enabled()
+        self.changed.emit()
+
+
+class LoopProbeEditor(_Editor):
+    def __init__(self, panel, parent=None):
+        super().__init__(panel, parent)
+        f = self.form
+        self.name = QLineEdit()
+        self.plus = self._picker()
+        self.minus = self._picker()
+        f.addRow("Name", self.name)
+        f.addRow("+ pins", self.plus)
+        f.addRow("− pins", self.minus)
+        tip(f, self.name, "A name for this probe, used in the results and the plot")
+        tip(f, self.plus, "The pads the probe drives current into: on any net (the switch "
+                          "node's pins of the low-side FET, say)")
+        tip(f, self.minus, "The pads the current comes back from: on any net (the low-side "
+                           "FET's source pins on ground, say)")
+        hint = QLabel("A high-frequency port between two sets of pads, which may be on any "
+                      "nets: across the low-side FET for a buck's commutation loop (its "
+                      "drain on the switch node to its source on ground, with the high side "
+                      "On in Loop parts), or across a gate driver's output for a gate loop. "
+                      "With several probes the solve gives their impedance matrix.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #999;")
+        f.addRow(hint)
+        self._watch(self.name)
+        self._mark({self.name: REQUIRED, self.plus: REQUIRED, self.minus: REQUIRED})
+
+    def _load(self, p: LoopProbe):
+        self.name.setText(p.name)
+        self.plus.set_value(p.plus)
+        self.minus.set_value(p.minus)
+
+    def _save(self, p: LoopProbe):
+        p.name = self.name.text().strip() or p.name
+        p.plus = self.plus.value() or p.plus
+        p.minus = self.minus.value() or p.minus
+
+
+class LoopPanel(QWidget, PartSelection):
+    solve_requested = Signal(object)               # PISetup
+    result_selected = Signal(object)               # LoopResult shown in the plot; None clears
+    setup_changed = Signal()
+    fields_changed = Signal()                      # the current density to show changed
+    # The part, probe or capacitor model selected in the setup (see ACPanel).
+    part_selected = Signal(str, str, bool)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.snapshot: Optional[BoardSnapshot] = None
+        self.setup = PISetup()
+        self._nets: List[str] = []
+        self.result = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+
+        self.tabs = QTabWidget(self)
+        self.cap_list = ItemList(lambda: self.setup.caps, CapEditor(self), self._new_cap,
+                                 describe_cap, noun="capacitor model")
+        b_values = QPushButton("Models from values")
+        b_values.setToolTip("Make one model per distinct value of the capacitors that have "
+                            "none yet (capacitance read from the value; enter ESL and ESR)")
+        b_values.clicked.connect(self._models_from_values)
+        self.cap_list.layout().insertWidget(0, b_values)
+        add_file_buttons(self.cap_list, self)
+        self.part_list = ItemList(lambda: self.setup.loop.parts, LoopPartEditor(self),
+                                  self._new_part, self._describe_part, noun="loop part")
+        self.probe_list = ItemList(lambda: self.setup.loop.probes, LoopProbeEditor(self),
+                                   self._new_probe, self._describe_probe, noun="probe")
+        self.tabs.addTab(self.cap_list, "Capacitors")
+        self.tabs.addTab(self.part_list, "Loop parts")
+        self.tabs.addTab(self.probe_list, "Probes")
+        self.tabs.addTab(self._sweep_tab(), "Sweep")
+        self.tabs.addTab(self._peec_tab(), "PEEC")
+        for i, text in enumerate((
+                "RLC models for the capacitors, shared with AC and Coupled Noise: those on "
+                "two of the loop's nets near its pads are in the loop",
+                "The parts that close the loop between nets: a FET that is on as its "
+                "Rds(on) and package inductance, shorts, and parts left open",
+                "Where the loop's impedance is looked into: a + and a − pad set on any nets",
+                "Frequency range of the sweep, and how the capacitors are taken",
+                "The PEEC model of the copper: cell size, the region and layers modelled")):
+            self.tabs.setTabToolTip(i, text)
+        for il in self._lists():
+            il.changed.connect(self._on_changed)
+        self._watch_part_lists()
+        lay.addWidget(self.tabs, 3)
+
+        self.lbl_errors = QLabel(self)
+        self.lbl_errors.setWordWrap(True)
+        self.lbl_errors.setStyleSheet("color: #ff8080;")
+        lay.addWidget(self.lbl_errors)
+        row = QHBoxLayout()
+        self.btn_solve = QPushButton("Solve loop", self)
+        self.btn_solve.setStyleSheet("font-weight: bold; padding: 6px;")
+        self.btn_solve.setToolTip("Solve the copper of the loop's nets around its parts and "
+                                  "probes with PEEC, and the loop's impedance at every probe. "
+                                  "Problems that stop the solve are listed above in red.")
+        self.btn_solve.clicked.connect(lambda: self.solve_requested.emit(self.setup))
+        row.addWidget(self.btn_solve, 1)
+        lay.addLayout(row)
+
+        g_res = QGroupBox("Results", self)
+        lr = QVBoxLayout(g_res)
+        self.tbl = QTableWidget(0, 5, g_res)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.tbl.setToolTip("Each probe's loop inductance Im(Z)/ω and resistance Re(Z) at the "
+                            "lowest and highest frequency the copper was solved at; with "
+                            "several probes, the impedance matrix at the frequency picked")
+        row = QHBoxLayout()
+        self.cmb_view = QComboBox(g_res)
+        self.cmb_view.setToolTip("Per probe, or the probes' impedance matrix at one frequency")
+        self.cmb_view.currentIndexChanged.connect(self._fill_table)
+        row.addWidget(QLabel("Show"))
+        row.addWidget(self.cmb_view, 1)
+        lr.addLayout(row)
+        lr.addWidget(self.tbl)
+        # The current density in the 3D view.
+        self.chk_fields = QCheckBox("Current density in 3D", g_res)
+        self.chk_fields.setToolTip("Draw the loop's current density on the copper (per ampere "
+                                   "into the probe) for the maps ticked below: each cell's "
+                                   "strongest through the foil")
+        self.chk_fields.toggled.connect(self._fields_toggled)
+        self.lst_fields = QListWidget(g_res)
+        self.lst_fields.setMaximumHeight(110)
+        self.lst_fields.setToolTip("The probe, copper layer and frequency of each map; tick "
+                                   "the ones to show")
+        self.lst_fields.itemChanged.connect(lambda _: self.fields_changed.emit())
+        lr.addWidget(self.chk_fields)
+        lr.addWidget(self.lst_fields)
+        self.txt_notes = QLabel(g_res)
+        self.txt_notes.setWordWrap(True)
+        self.txt_notes.setTextFormat(Qt.RichText)
+        self.txt_notes.setStyleSheet("color: #bbb;")
+        lr.addWidget(self.txt_notes)
+        lay.addWidget(g_res, 1)
+        self._show_fields_row(False)
+        self.setEnabled(False)
+
+    def _lists(self):
+        return (self.cap_list, self.part_list, self.probe_list)
+
+    def _part_lists(self):
+        return {"cap": self.cap_list, "link": self.part_list, "probe": self.probe_list}
+
+    # ------------------------------------------------------------------ tabs
+    def _sweep_tab(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        s = self.setup.loop
+        self.spin_fstart = _spin(0.001, 1e6, s.f_start_hz / 1e3, 3, " kHz", 10)
+        self.spin_fstop = _spin(0.001, 1e5, s.f_stop_hz / 1e6, 3, " MHz", 10)
+        self.spin_ppd = QSpinBox()
+        self.spin_ppd.setRange(1, 1000)
+        self.spin_spd = QSpinBox()
+        self.spin_spd.setRange(1, 20)
+        f.addRow("Start", self.spin_fstart)
+        f.addRow("Stop", self.spin_fstop)
+        f.addRow("Points per decade", self.spin_ppd)
+        f.addRow("PEEC solves per decade", self.spin_spd)
+        tip(f, self.spin_fstart, "Lowest frequency of the sweep: low enough to see the current "
+                                 "spread out over the copper (its DC resistance)")
+        tip(f, self.spin_fstop, "Highest frequency of the sweep: where the loop rings, or "
+                                "above it")
+        tip(f, self.spin_ppd, "Frequencies per decade in the plotted sweep: the parts are "
+                              "evaluated at each, the copper's R and L interpolated between "
+                              "its solves")
+        tip(f, self.spin_spd, "Copper (PEEC) solves per decade, ends included. Each costs a "
+                              "solve per terminal: one a decade is usually enough, since the "
+                              "copper's R and L change slowly with frequency.")
+        self.chk_caps = QCheckBox("Capacitors with a model in the loop")
+        self.spin_radius = _spin(0.5, 200, s.cap_radius_mm, 1, " mm", 1)
+        self.chk_whole = QCheckBox("Include their capacitance")
+        f.addRow(self.chk_caps)
+        f.addRow("Within", self.spin_radius)
+        f.addRow(self.chk_whole)
+        tip(f, self.chk_caps, "Put the capacitors with a model (Capacitors tab) whose pads are "
+                              "on two of the loop's nets, within the distance below of the "
+                              "loop parts' and probes' pads, in the loop")
+        tip(f, self.spin_radius, "How far from the loop parts' and probes' pads a capacitor "
+                                 "may be and still be in the loop")
+        tip(f, self.chk_whole, "Unticked: each capacitor is its ESR and ESL, as a commutation "
+                               "loop's inductance is given (its capacitance a short at the "
+                               "edges' frequencies), and the plot shows L(f). Ticked: its "
+                               "whole model, capacitance and SPICE model included, and the "
+                               "plot shows |Z|, with the decoupling's resonances.")
+        for wdg in (self.spin_fstart, self.spin_fstop, self.spin_ppd, self.spin_spd,
+                    self.spin_radius):
+            wdg.valueChanged.connect(self._settings_changed)
+        for chk in (self.chk_caps, self.chk_whole):
+            chk.toggled.connect(self._settings_changed)
+        return w
+
+    def _peec_tab(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        s = self.setup.loop
+        self.spin_cell = _spin(0.02, 2.0, s.cell_mm, 3, " mm", 0.05)
+        self.spin_margin = _spin(0.0, 50.0, s.margin_mm, 1, " mm", 0.5)
+        self.lst_layers = QListWidget()
+        self.lst_layers.setMaximumHeight(120)
+        f.addRow("Cell size", self.spin_cell)
+        f.addRow("Copper around the pads", self.spin_margin)
+        f.addRow("Layers", self.lst_layers)
+        tip(f, self.spin_cell, "The PEEC voxels' side in the board plane. Smaller is more "
+                               "accurate and slower (0.1 mm: minutes). It is made smaller "
+                               "than the narrowest gap between the loop's nets, which the "
+                               "voxels would otherwise short.")
+        tip(f, self.spin_margin, "The copper modelled: the box round the loop parts', probes' "
+                                 "and capacitors' pads, this much bigger on every side")
+        tip(f, self.lst_layers, "The copper layers modelled. None ticked: the outer layers the "
+                                "loop's pads are on and the next layer inward from each, "
+                                "where a surface loop's return current runs.")
+        self.lbl_pypeec = QLabel()
+        self.lbl_pypeec.setWordWrap(True)
+        self.btn_pypeec = QPushButton("Install PyPEEC…")
+        self.btn_pypeec.setToolTip("Install PyPEEC (and the packages it needs) into KiPI's "
+                                   "environment with pip")
+        self.btn_pypeec.clicked.connect(self._install_pypeec)
+        f.addRow(self.lbl_pypeec)
+        f.addRow(self.btn_pypeec)
+        note = QLabel("PEEC (PyPEEC, by T. Guillod) solves the copper as voxels between the "
+                      "pads, quasi-magnetostatic: resistance and inductance, with the "
+                      "couplings between every pair of pads, but no capacitance between "
+                      "conductors. Unlike AC mode's two-face model of one rail against one "
+                      "ground, it takes a loop across any number of nets.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #999;")
+        f.addRow(note)
+        self.spin_cell.valueChanged.connect(self._settings_changed)
+        self.spin_margin.valueChanged.connect(self._settings_changed)
+        self.lst_layers.itemChanged.connect(self._settings_changed)
+        self._show_pypeec()
+        return w
+
+    def _show_pypeec(self):
+        ok = available()
+        self.lbl_pypeec.setText("PyPEEC is installed." if ok else
+                                f"PyPEEC is not installed. Loop impedance needs it: install "
+                                f"it here, tick it in KiPI's setup, or run {INSTALL_HINT}.")
+        self.lbl_pypeec.setStyleSheet("color: #999;" if ok else "color: #ff8080;")
+        self.btn_pypeec.setVisible(not ok)
+
+    def _install_pypeec(self):
+        import importlib
+
+        from kipi.gui import pardiso_setup
+        from kipi.launcher import deps
+        error = pardiso_setup._run_pip(
+            self, "Installing PyPEEC…",
+            lambda inst: inst.install(packages=[deps.PYPEEC], options=pardiso_setup.PIP_OPTIONS))
+        importlib.invalidate_caches()
+        if error:
+            QMessageBox.warning(self, "KiPI", f"PyPEEC could not be installed: {error}")
+        self._show_pypeec()
+        self._on_changed()
+
+    def _fill_layers(self):
+        self.lst_layers.blockSignals(True)
+        self.lst_layers.clear()
+        if self.snapshot is not None:
+            for c in sorted(self.snapshot.stackup.copper, key=lambda c: c.index):
+                it = QListWidgetItem(c.name)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if c.name in self.setup.loop.layers
+                                 else Qt.Unchecked)
+                self.lst_layers.addItem(it)
+        self.lst_layers.blockSignals(False)
+
+    def _settings_changed(self, *_):
+        s = self.setup.loop
+        s.f_start_hz = self.spin_fstart.value() * 1e3
+        s.f_stop_hz = self.spin_fstop.value() * 1e6
+        s.points_per_decade = self.spin_ppd.value()
+        s.solves_per_decade = self.spin_spd.value()
+        s.caps = self.chk_caps.isChecked()
+        s.cap_radius_mm = self.spin_radius.value()
+        s.cap_capacitance = self.chk_whole.isChecked()
+        s.cell_mm = self.spin_cell.value()
+        s.margin_mm = self.spin_margin.value()
+        s.layers = [self.lst_layers.item(i).text() for i in range(self.lst_layers.count())
+                    if self.lst_layers.item(i).checkState() == Qt.Checked]
+        self.spin_radius.setEnabled(s.caps)
+        self.chk_whole.setEnabled(s.caps)
+        self._on_changed()
+
+    def _load_settings(self):
+        s = self.setup.loop
+        for wdg, v in ((self.spin_fstart, s.f_start_hz / 1e3),
+                       (self.spin_fstop, s.f_stop_hz / 1e6),
+                       (self.spin_ppd, s.points_per_decade), (self.spin_spd, s.solves_per_decade),
+                       (self.spin_radius, s.cap_radius_mm), (self.spin_cell, s.cell_mm),
+                       (self.spin_margin, s.margin_mm)):
+            wdg.blockSignals(True)
+            wdg.setValue(v)
+            wdg.blockSignals(False)
+        for chk, on in ((self.chk_caps, s.caps), (self.chk_whole, s.cap_capacitance)):
+            chk.blockSignals(True)
+            chk.setChecked(on)
+            chk.blockSignals(False)
+        self.spin_radius.setEnabled(s.caps)
+        self.chk_whole.setEnabled(s.caps)
+        self._fill_layers()
+
+    # ------------------------------------------------------------------ data
+    def nets(self) -> List[str]:
+        return list(self._nets)
+
+    def set_board(self, snap: BoardSnapshot, setup: PISetup):
+        self.snapshot = snap
+        self.setup = setup
+        self._load_settings()
+        self.clear_results()
+        self.setEnabled(True)
+        self.reload()
+
+    def set_nets(self, nets: List[str]):
+        """Nets offered in the pin pickers (the ones ticked in the Board panel)."""
+        if self.snapshot is None:
+            return
+        order = {n: i for i, n in enumerate(sorted_nets(self.snapshot))}
+        nets = sorted(set(nets), key=lambda n: order.get(n, len(order)))
+        if nets == self._nets:
+            return
+        self._nets = nets
+        self.reload()
+
+    def reload(self):
+        """Refill everything from the setup (another panel may have edited the shared
+        capacitor models)."""
+        for il in self._lists():
+            il.editor.refresh_nets(self._nets)
+        for il in self._lists():
+            il.reload()
+        self._show_pypeec()
+        self._on_changed()
+
+    def _on_changed(self):
+        self.setup_changed.emit()
+        errors = validate_loop(self.setup)
+        self.lbl_errors.setText("\n".join(f"• {e}" for e in errors))
+        self.btn_solve.setEnabled(not errors)
+
+    def set_busy(self, busy: bool, queued: bool = False):
+        self.btn_solve.setEnabled(not busy and not self.lbl_errors.text())
+        self.btn_solve.setText(("Queued…" if queued else "Solving…") if busy else "Solve loop")
+
+    # ------------------------------------------------------------------ new items
+    def _first_net(self) -> Optional[str]:
+        if not self._nets:
+            self.lbl_errors.setText("• Tick nets in the Board panel first")
+            return None
+        return self._nets[0]
+
+    def _new_cap(self):
+        return new_cap(self.setup)
+
+    def _models_from_values(self):
+        if self.snapshot is not None and models_from_values(self, self.snapshot, self.setup,
+                                                            self._nets):
+            self.cap_list.reload()
+            self._on_changed()
+
+    def _new_part(self):
+        net = self._first_net()
+        if net is None:
+            return None
+        link = new_link(self.snapshot, self.setup, self._nets, net)
+        link.name = _unique(link.name, [p.name for p in self.setup.loop.parts])
+        return LoopPart(link)
+
+    def _new_probe(self):
+        """A probe on the busiest part with pins on a ground and another ticked net (a
+        low-side FET, say), from that net to the ground."""
+        net = self._first_net()
+        if net is None:
+            return None
+        kinds = classify_nets(self.snapshot)
+        gnd = next((n for n in self._nets if kinds.get(n) == "ground"), None)
+        others = [n for n in self._nets if n != gnd] or [net]
+        plus = minus = None
+        if gnd is not None:
+            on_gnd = {r for r, _, _ in parts_on_net(self.snapshot, gnd)}
+            for n in others:
+                ref = next((r for r, _, _ in parts_on_net(self.snapshot, n) if r in on_gnd),
+                           None)
+                if ref:
+                    plus, minus = PinRef(ref, n), PinRef(ref, gnd)
+                    break
+        if plus is None:
+            parts = parts_on_net(self.snapshot, net)
+            ref = parts[0][0] if parts else ""
+            plus = minus = PinRef(ref, net)
+        return LoopProbe(_unique(plus.ref or "P1", [p.name for p in self.setup.loop.probes]),
+                         plus, minus)
+
+    @staticmethod
+    def _describe_part(k: LoopPart) -> str:
+        link = k.link
+        if k.state == "on":
+            what = (f"SPICE {link.spice.subckt}" if link.uses_spice else
+                    f"{link.resistance * 1e3:g} mΩ" + (f", {link.esl_h * 1e9:g} nH"
+                                                       if link.esl_h else ""))
+        else:
+            what = dict(PART_STATES)[k.state].lower()
+        return f"{link.name}: {link.side_a.net} ↔ {link.side_b.net} ({what})"
+
+    @staticmethod
+    def _describe_probe(p: LoopProbe) -> str:
+        plus = f"{p.plus.label()} {p.plus.net}" if p.plus else "?"
+        minus = f"{p.minus.label()} {p.minus.net}" if p.minus else "?"
+        return f"{p.name}: + {plus}, − {minus}"
+
+    # ------------------------------------------------------------------ results
+    def clear_results(self):
+        self.result = None
+        self.tbl.setRowCount(0)
+        self.cmb_view.blockSignals(True)
+        self.cmb_view.clear()
+        self.cmb_view.blockSignals(False)
+        self.txt_notes.clear()
+        self._show_fields_row(False)
+        self.result_selected.emit(None)
+        self.fields_changed.emit()
+
+    def show_error(self, message: str):
+        self.txt_notes.setText(f'<span style="color:#ff7070"><b>Cannot solve:</b><br>'
+                               f'{html.escape(message).replace(chr(10), "<br>")}</span>')
+
+    def show_result(self, result):
+        self.result = result
+        self.cmb_view.blockSignals(True)
+        self.cmb_view.clear()
+        self.cmb_view.addItem("Per probe", None)
+        if len(result.probes) > 1:
+            for f in result.solved_freqs:
+                self.cmb_view.addItem(f"Z matrix at {_eng_hz(f)}", f)
+        self.cmb_view.blockSignals(False)
+        self._fill_table()
+        self.txt_notes.setText("<br>".join(html.escape(n) for n in
+                                           [*result.summary_lines(), *result.notes]))
+        self._fill_fields()
+        self.result_selected.emit(result)
+
+    def _fill_table(self, *_):
+        r = self.result
+        if r is None:
+            return
+        f = self.cmb_view.currentData()
+        if f is None:
+            lo, hi = r.solved_freqs[0], r.solved_freqs[-1]
+            heads = ["Probe", f"L at {_eng_hz(lo)}", f"R at {_eng_hz(lo)}",
+                     f"L at {_eng_hz(hi)}", f"R at {_eng_hz(hi)}"]
+            rows = [[p, _eng(r.l_h(i, lo), "H", 3), _eng(r.r_ohm(i, lo), "Ω", 3),
+                     _eng(r.l_h(i, hi), "H", 3), _eng(r.r_ohm(i, hi), "Ω", 3)]
+                    for i, p in enumerate(r.probes)]
+        else:
+            k = int(np.argmin(np.abs(np.log(r.freqs / f))))
+            z = r.z[k]
+            w = 2 * np.pi * r.freqs[k]
+            heads = ["Z (R + jωL)", *r.probes]
+            rows = [[p, *(f"{_eng(z[i, j].real, 'Ω', 3)} + jω·{_eng(z[i, j].imag / w, 'H', 3)}"
+                          for j in range(len(r.probes)))] for i, p in enumerate(r.probes)]
+        self.tbl.setColumnCount(len(heads))
+        self.tbl.setHorizontalHeaderLabels(heads)
+        self.tbl.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, text in enumerate(row):
+                self.tbl.setItem(i, j, QTableWidgetItem(text))
+
+    # ------------------------------------------------------------------ fields
+    def _show_fields_row(self, on: bool):
+        self.chk_fields.setVisible(on)
+        self.lst_fields.setVisible(on)
+
+    def _fill_fields(self):
+        from kipi.loop.viz import field_choices
+        choices = field_choices(self.result)
+        self._show_fields_row(bool(choices))
+        self.lst_fields.blockSignals(True)
+        self.lst_fields.clear()
+        # The top layer at the highest frequency, of the first probe, to start with.
+        first = next((k for k, _ in reversed(choices)
+                      if k.split("|")[:2] == choices[0][0].split("|")[:2]), None)
+        for key, text in choices:
+            it = QListWidgetItem(text)
+            it.setData(Qt.UserRole, key)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if key == first else Qt.Unchecked)
+            self.lst_fields.addItem(it)
+        self.lst_fields.blockSignals(False)
+        self.lst_fields.setEnabled(self.chk_fields.isChecked())
+        self.fields_changed.emit()
+
+    def _fields_toggled(self, on: bool):
+        self.lst_fields.setEnabled(on)
+        self.fields_changed.emit()
+
+    def fields_overlay(self):
+        """The current density ticked, for the 3D view (None: off)."""
+        if self.result is None or not self.chk_fields.isChecked():
+            return None
+        from kipi.loop.viz import field_overlay
+        keys = [self.lst_fields.item(i).data(Qt.UserRole)
+                for i in range(self.lst_fields.count())
+                if self.lst_fields.item(i).checkState() == Qt.Checked]
+        return field_overlay(self.result, keys)
+
+    def held_results(self) -> Dict[str, object]:
+        return {} if self.result is None else {"loop": self.result}

@@ -1,0 +1,112 @@
+"""The Loop impedance part of the user's setup: the parts that close a loop between nets,
+the probes it is looked into from, and the settings of its PEEC solve.
+
+It lives in the setup file's ``loop:`` block (:class:`kipi.dc.pi.model.PISetup`), next to
+the capacitor models it shares with AC and Coupled Noise. A *loop part* is a two-sided
+part that joins two nets in the loop: a switch that is on (its Rds(on) and package
+inductance), a short, or a part left open. Its sides and values are a series link's
+(:class:`~kipi.dc.pi.model.DcLink`, edited with the same editor), kept apart from the
+setup's series links because a loop part is not one in DC: a FET's drain and source are
+not joined at DC. A *probe* is a high-frequency port: a ``+`` pad set and a ``-`` pad set,
+on any nets (across a low-side FET, say).
+
+Nothing here imports the DC model at import time, so the setup can import this module.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Callable, List, Optional
+
+if TYPE_CHECKING:                       # the setup model imports us
+    from kipi.dc.pi.model import DcLink, PinRef
+
+# A loop part's state: on (its resistance and inductance, or its SPICE model), a short
+# (0 Ω), or open (left out of the loop).
+PART_STATES = (("on", "On (R + L)"), ("short", "Short"), ("open", "Open"))
+
+
+@dataclass
+class LoopPart:
+    """A part closing the loop between two nets: ``link`` holds its name, sides and values
+    (R, ESL, an optional SPICE model), ``state`` how the solve takes it."""
+    link: "DcLink"
+    state: str = "on"
+
+    @property
+    def name(self) -> str:
+        return self.link.name
+
+    @name.setter
+    def name(self, value: str):
+        self.link.name = value
+
+    def impedance(self, omega):
+        """The part's impedance at angular frequency ``omega``; None when it is open."""
+        if self.state == "open":
+            return None
+        if self.state == "short":
+            return 0.0 * omega + 0j
+        return self.link.impedance(omega)
+
+
+@dataclass
+class LoopProbe:
+    """A port the loop's impedance is looked into from: between the ``plus`` pads and the
+    ``minus`` pads, which may be on any nets."""
+    name: str
+    plus: "PinRef"
+    minus: "PinRef"
+
+
+@dataclass
+class LoopSetup:
+    parts: List[LoopPart] = field(default_factory=list)
+    probes: List[LoopProbe] = field(default_factory=list)
+    # The sweep: the copper is solved (PEEC) at solves_per_decade frequencies a decade, the
+    # parts at points_per_decade with the copper's R and L interpolated in between.
+    f_start_hz: float = 1e5
+    f_stop_hz: float = 1e8
+    points_per_decade: int = 40
+    solves_per_decade: int = 1
+    # The PEEC model: cells of cell_mm in the board plane (made smaller than the narrowest
+    # gap between the loop's nets), the copper within margin_mm of the parts' and probes'
+    # pads, on ``layers`` (names; empty: the pads' layers and the next one inward).
+    cell_mm: float = 0.25
+    margin_mm: float = 3.0
+    layers: List[str] = field(default_factory=list)
+    # The capacitors with a model on two of the loop's nets, within cap_radius_mm of the
+    # parts' and probes' pads, are in the loop.
+    caps: bool = True
+    cap_radius_mm: float = 10.0
+    # The capacitors as their ESR and ESL only (False: the loop's inductance at every
+    # frequency, as a commutation loop's is given), or their whole model, capacitance
+    # included (True: the impedance with the decoupling's resonances).
+    cap_capacitance: bool = False
+
+    def pin_refs(self) -> List["PinRef"]:
+        return ([r for p in self.parts for r in p.link.sides]
+                + [r for p in self.probes for r in (p.plus, p.minus)])
+
+
+def loop_from_dict(d: Optional[dict], pin: Callable, link: Callable) -> LoopSetup:
+    """The ``loop:`` block of a setup file (none in files from before Loop mode); ``pin``
+    and ``link`` read a pin reference and a series link as the setup does."""
+    d = d or {}
+    known = {f.name for f in dataclasses.fields(LoopSetup)} - {"parts", "probes"}
+    s = LoopSetup(**{k: v for k, v in d.items() if k in known})
+    s.layers = [str(x) for x in s.layers or []]
+    s.parts = [LoopPart(link(p["link"], pin), str(p.get("state", "on")))
+               for p in d.get("parts", [])]
+    s.probes = [LoopProbe(p["name"], pin(p["plus"]), pin(p["minus"]))
+                for p in d.get("probes", [])]
+    return s
+
+
+def loop_to_dict(s: LoopSetup) -> dict:
+    d = dataclasses.asdict(s)
+    for p in d["parts"]:
+        p["link"].pop("bias_a", None)       # set by a solve, never saved (as a link's)
+        p["link"].pop("temp_c", None)
+    return d

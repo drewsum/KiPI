@@ -51,7 +51,7 @@ MAX_AUTO_NETS = 4
 FILE_SETTLE_MS = 800
 # Analysis modes, chosen in the toolbar: (key, label, setup dock title).
 MODES = (("dc", "DC", "PI setup"), ("ac", "AC", "AC setup"),
-         ("noise", "Noise", "Coupled Noise setup"))
+         ("noise", "Noise", "Coupled Noise setup"), ("loop", "Loop", "Loop impedance setup"))
 # Keyboard shortcuts (#105). The view keys work while the 3D view has the focus, so that
 # Home and letters still reach the lists and text boxes; the rest work anywhere in the
 # window. Each is named in its control's tooltip and in the user guide.
@@ -60,7 +60,7 @@ KEYS = {"open": "Ctrl+O", "reload": "F5", "save": "Ctrl+S", "screenshot": "F12",
         "results": "Ctrl+Shift+O", "stackup": "Ctrl+L", "power_tree": "Ctrl+T",
         "tolerance": "Ctrl+Shift+T", "undo": "Ctrl+Z", "redo": "Ctrl+Y",
         "help": "F1", "solve": "Ctrl+Return", "cancel": "Esc", "dc": "Ctrl+1", "ac": "Ctrl+2",
-        "noise": "Ctrl+3"}
+        "noise": "Ctrl+3", "loop": "Ctrl+4"}
 
 
 def _now() -> str:
@@ -199,10 +199,11 @@ class MainWindow(QMainWindow):
 
         # The central area: the 3D view and, in AC mode, the impedance plot, the board map
         # of the solve (#67) and the estimated transient (#166); in Coupled Noise mode, the
-        # aggressor's waveforms (#69).
+        # aggressor's waveforms (#69); in Loop impedance mode, the loop's L and R.
         from kipi.ac.gui.board_map import BoardMap
         from kipi.ac.gui.plot import ImpedancePlot
         from kipi.ac.gui.transient_plot import TransientPlot
+        from kipi.loop.gui.plot import LoopPlot
         from kipi.noise.gui.plot import NoisePlot
         self.views = QTabWidget(self)
         self.views.setDocumentMode(True)
@@ -211,11 +212,13 @@ class MainWindow(QMainWindow):
         self.board_map = BoardMap(self.views)
         self.transient_plot = TransientPlot(self.views)
         self.noise_plot = NoisePlot(self.views)
+        self.loop_plot = LoopPlot(self.views)
         self.views.addTab(self.viewer, "3D view")
         self.views.addTab(self.plot, "Impedance")
         self.views.addTab(self.board_map, "Board map")
         self.views.addTab(self.transient_plot, "Transient")
         self.views.addTab(self.noise_plot, "Waveforms")
+        self.views.addTab(self.loop_plot, "Loop impedance")
         self.setCentralWidget(self.views)
         self.viewer.on_click(self._on_click)
         self.plot.cursor_moved.connect(self._show_cursor)
@@ -331,7 +334,10 @@ class MainWindow(QMainWindow):
         tips = {"dc": "DC power integrity: IR drop, current density, electro-thermal",
                 "ac": "AC power integrity: PDN impedance over frequency at probe points",
                 "noise": "Coupled Noise: a buck or boost switcher's waveforms and the noise "
-                         "it couples onto signal nets"}
+                         "it couples onto signal nets",
+                "loop": "Loop impedance: the inductance and resistance of a current loop "
+                        "across several nets (a switcher's commutation loop), seen from "
+                        "probes between any pads, with the copper solved by PEEC"}
         for key, label, _ in MODES:
             rb = QRadioButton(label, tb)
             rb.setObjectName(f"mode_{key}")
@@ -405,7 +411,7 @@ class MainWindow(QMainWindow):
                 self._show_group(self.solve_panel.cmb_group.currentText())
         else:
             self.viewer.clear_result()        # DC results do not apply; show the copper
-            plot = self.plot if mode == "ac" else self.noise_plot
+            plot = {"ac": self.plot, "noise": self.noise_plot, "loop": self.loop_plot}[mode]
             if plot.result is not None:
                 self.views.setCurrentWidget(plot)
         self.log(f"Analysis mode: {mode.upper()}")
@@ -417,7 +423,8 @@ class MainWindow(QMainWindow):
              "ac": "Reopen saved AC impedance results (.kipi-ac-results); load the board "
                    "first",
              "noise": "Reopen saved Coupled Noise results (.kipi-noise-results); load the "
-                      "board first"}[self.mode],
+                      "board first",
+             "loop": "Loop impedance results are not saved yet: solve the loop again"}[self.mode],
             KEYS["results"]))
 
     def _set_plot_tabs(self, mode: str):
@@ -425,7 +432,8 @@ class MainWindow(QMainWindow):
         transient in AC mode, the waveforms in Coupled Noise mode. QTabWidget.setTabVisible needs Qt 5.15;
         older Qt disables the tabs instead."""
         tabs = {self.plot: mode == "ac", self.board_map: mode == "ac",
-                self.transient_plot: mode == "ac", self.noise_plot: mode == "noise"}
+                self.transient_plot: mode == "ac", self.noise_plot: mode == "noise",
+                self.loop_plot: mode == "loop"}
         for w, shown in tabs.items():
             i = self.views.indexOf(w)
             if hasattr(self.views, "setTabVisible"):
@@ -761,6 +769,13 @@ class MainWindow(QMainWindow):
             lambda path: self.log(f"Saved Coupled Noise results to {path}"))
         self.noise_panel.part_selected.connect(
             lambda *a: self._pi_part_selected(*a) if self.mode == "noise" else None)
+        from kipi.loop.gui.panel import LoopPanel
+        self.loop_panel = LoopPanel(self)
+        self.loop_panel.solve_requested.connect(self.run_loop_solve)
+        self.loop_panel.result_selected.connect(self._show_loop_result)
+        self.loop_panel.fields_changed.connect(lambda: self._show_coupling(front=True))
+        self.loop_panel.part_selected.connect(
+            lambda *a: self._pi_part_selected(*a) if self.mode == "loop" else None)
         for panel in self._panels().values():
             panel.setup_changed.connect(self._model_timer.start)
             panel.setup_changed.connect(self._refresh_power_tree)
@@ -927,6 +942,7 @@ class MainWindow(QMainWindow):
         pending, self._pending_solve = getattr(self, "_pending_solve", None), None
         pending_ac, self._pending_ac = getattr(self, "_pending_ac", None), None
         pending_noise, self._pending_noise = getattr(self, "_pending_noise", None), None
+        pending_loop, self._pending_loop = getattr(self, "_pending_loop", None), None
         self.btn_cancel.setEnabled(False)
         self.act_cancel.setEnabled(False)
         self.act_reload.setEnabled(True)
@@ -947,6 +963,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self.run_ac_solve(*pending_ac))
         elif pending_noise is not None:
             QTimer.singleShot(0, lambda: self.run_noise_solve(*pending_noise))
+        elif pending_loop is not None:
+            QTimer.singleShot(0, lambda: self.run_loop_solve(pending_loop))
 
     def _on_task_failed(self, name: str, tb: str):
         log.error(tb)
@@ -1299,6 +1317,7 @@ class MainWindow(QMainWindow):
         self.solve_panel.set_nets(list(included))
         self.ac_panel.set_nets(list(included))
         self.noise_panel.set_nets(list(included))
+        self.loop_panel.set_nets(list(included))
         self.solve_panel.setup.nets = self._checked_nets()   # saved with the setup
         self._model_timer.start()
         if self._busy():
@@ -1386,6 +1405,9 @@ class MainWindow(QMainWindow):
         elif self.mode == "noise":
             from kipi.noise.markers import noise_markers
             markers = noise_markers(self.snapshot, setup, nets)
+        elif self.mode == "loop":
+            from kipi.loop.viz import loop_markers
+            markers = loop_markers(self.snapshot, setup, nets)
         else:
             from kipi.ac.viz.markers import ac_markers
             markers = ac_markers(self.snapshot, setup, nets)
@@ -1401,7 +1423,8 @@ class MainWindow(QMainWindow):
         noise = self.mode == "noise"
         ov = self.noise_panel.coupling_overlay() if noise else None
         loops = self.noise_panel.hot_loops_overlay() if noise else None
-        fields = self.noise_panel.fields_overlay() if noise else None
+        fields = (self.noise_panel.fields_overlay() if noise else
+                  self.loop_panel.fields_overlay() if self.mode == "loop" else None)
         if ov is None and loops is None and fields is None and self.viewer.coupling is None \
                 and self.viewer.hot_loops is None and self.viewer.fields is None:
             return
@@ -1413,7 +1436,8 @@ class MainWindow(QMainWindow):
 
     def _panels(self):
         """Each mode's setup panel, by mode key."""
-        return {"dc": self.solve_panel, "ac": self.ac_panel, "noise": self.noise_panel}
+        return {"dc": self.solve_panel, "ac": self.ac_panel, "noise": self.noise_panel,
+                "loop": self.loop_panel}
 
     def _mode_panel(self):
         """The setup panel of the current mode."""
@@ -1967,12 +1991,16 @@ class MainWindow(QMainWindow):
             return
         frozen = copy.deepcopy(setup)
         dc_result = self._tree       # the last DC solve biases the parts, as in AC mode
+        # Loop impedance mode's last solve gives the hot loop where it has a probe across a
+        # phase's low side; the fast estimate is used elsewhere.
+        lr = self.loop_panel.result
+        loop = (lr, lr.solved_setup) if lr is not None else None
 
         def work(progress):
             from kipi.noise.checks import NoiseError
             from kipi.noise.solver import solve_noise
             try:
-                result = solve_noise(snap, frozen, aggressor, progress, dc_result)
+                result = solve_noise(snap, frozen, aggressor, progress, dc_result, loop)
             except NoiseError as e:
                 progress.warn(str(e))
                 return None, str(e)
@@ -1993,6 +2021,52 @@ class MainWindow(QMainWindow):
 
         if self._run(work, done, "Coupled Noise solve", on_partial=partial) is not None:
             self.noise_panel.set_busy(True)
+
+    # ------------------------------------------------------------ Loop impedance solve
+    def run_loop_solve(self, setup):
+        """Solve the loop: its impedance at every probe and its current density."""
+        self.stackup_window.flush()
+        snap = self.snapshot
+        if snap is None:
+            return
+        if self._busy():
+            self._pending_loop = setup
+            self.loop_panel.set_busy(True, queued=True)
+            self.log("Loop impedance solve queued until the current task finishes")
+            return
+        frozen = copy.deepcopy(setup)
+
+        def work(progress):
+            from kipi.loop.solver import LoopError, solve_loop
+            try:
+                result = solve_loop(snap, frozen, progress)
+            except LoopError as e:
+                progress.warn(str(e))
+                return None, str(e)
+            except RuntimeError as e:            # PyPEEC's: a solve that failed
+                progress.warn(f"The PEEC solve failed: {e}")
+                return None, f"The PEEC solve failed: {e}"
+            result.solved_setup = frozen
+            return result, None
+
+        def done(out):
+            result, error = out
+            if result is None:
+                self.loop_panel.show_error(error)
+                return
+            self.loop_panel.show_result(result)
+
+        if self._run(work, done, "Loop impedance solve") is not None:
+            self.loop_panel.set_busy(True)
+
+    def _show_loop_result(self, result):
+        """The Loop panel's result in the plot (None clears it)."""
+        if result is None:
+            self.loop_plot.clear()
+            return
+        self.loop_plot.set_result(result)
+        if self.mode == "loop":
+            self.views.setCurrentWidget(self.loop_plot)
 
     def _show_noise_result(self, result):
         """The Coupled Noise panel's shown result (None: that aggressor has not been
@@ -2198,6 +2272,10 @@ class MainWindow(QMainWindow):
             return
         if self.mode == "noise":
             self._open_noise_results()
+            return
+        if self.mode == "loop":
+            QMessageBox.information(self, "KiPI", "Loop impedance results are not saved yet: "
+                                                  "solve the loop again.")
             return
         from kipi.dc.pi import report
         start = str(self._setup_path.parent) if self._setup_path else ""
