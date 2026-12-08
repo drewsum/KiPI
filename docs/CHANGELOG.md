@@ -20,6 +20,11 @@ milestones rather than versions that were ever set.
   instead. KiPI now looks there before falling back to ODB++'s default of inches, which
   had scaled the board by 25.4. EasyEDA's `.copper_weight`, which it writes in µm rather
   than ounces, is read as µm. These boards are labelled *EasyEDA Pro (ODB++)*.
+- **Copper as a conductivity in the Stackup window** (#264). A new **Copper as** choice
+  shows and takes copper as a resistivity (µΩ·cm), or as a conductivity in MS/m or S/m,
+  as Sigrity PowerDC and SIwave define metals. The table's column and the board's copper
+  setting follow it. Only the display changes: setups still keep resistivity, and
+  editing TCR no longer rewrites the resistivity. KiPI remembers the choice.
 
 ### Changed
 - **Interactive architecture diagram.** The README's *Codebase Layout* links a

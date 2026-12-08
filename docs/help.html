@@ -535,6 +535,13 @@ electro-thermal solve uses them: heat leaving the outer copper for the air cross
     mm, mil or oz (1 oz = 35 µm). Ounces are a copper weight, so in oz the dielectrics show
     in mil. In a µm or mm field a value can also carry its own unit, like <code>35um</code>
     or <code>0.2mm</code>. KiPI remembers the unit.</td></tr>
+  <tr><td><b>Copper as</b></td><td class="wrap">Shows and takes copper as a resistivity in
+    µΩ·cm, or as a conductivity σ = 1/ρ in MS/m or S/m, the way Sigrity PowerDC and SIwave
+    give metals (annealed copper is 1.724 µΩ·cm, 58.005 MS/m). This changes the table's
+    <b>Resistivity at 20 °C</b> column and the board's <b>Resistivity</b> setting below to
+    conductivities; the setup still keeps the resistivity, so only the display changes.
+    A conductivity in S/m can be typed like <code>5.8e7</code>. KiPI remembers the
+    choice.</td></tr>
   <tr><td><b>Material</b> (dielectrics)</td><td class="wrap">Each dielectric's material, from the list
     KiPI knows: FR4 core and prepreg, polyimide, Kapton, Rogers RO4350B, RO4003C, RO3003 and
     RT/duroid, PTFE, polyolefin, alumina and aluminum nitride ceramics, and an aluminum metal

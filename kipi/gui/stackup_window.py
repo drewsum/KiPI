@@ -21,6 +21,9 @@ An edit is a draft until it is finished (#252): the cross-section follows each k
 but the analyses and the 3D view take the stackup only when a field is left or Enter is
 pressed, a material is chosen, the window is closed, or the main window saves or solves.
 Enter only finishes the field: neither button is the dialog's default, so it never resets.
+
+Copper can be shown and typed as a resistivity (µΩ·cm) or as a conductivity (MS/m or S/m),
+as Sigrity and SIwave give it (#264). Only the display changes: the setup keeps resistivity.
 """
 
 from __future__ import annotations
@@ -56,6 +59,13 @@ UNIT_DECIMALS = {"µm": 1, "mm": 4, "mil": 2, "oz": 3}
 MIN_MM, MAX_MM = 0.001, 10.0
 COLS = ["Layer", "Material", "Thickness", "εr", "k (W/m·K)", "Resistivity at 20 °C"]
 C_NAME, C_MAT, C_THK, C_ER, C_K, C_RHO = range(len(COLS))
+# How copper is shown (#264): its resistivity, or its conductivity σ = 1/ρ. Each unit has
+# (quantity, decimals, step, board field's range, a layer field's maximum).
+RHO_UNITS = {
+    "µΩ·cm": ("Resistivity", 3, 0.01, (0.5, 100.0), 100.0),
+    "MS/m": ("Conductivity", 3, 0.1, (1.0, 200.0), 1000.0),
+    "S/m": ("Conductivity", 0, 1e5, (1e6, 2e8), 1e9),
+}
 BOARD_DEFAULT = "Copper (board Resistivity)"     # no conductor chosen: the settings below
 CUSTOM = "Custom resistivity"
 
@@ -63,6 +73,27 @@ CUSTOM = "Custom resistivity"
 def row_unit(unit: str, copper: bool) -> str:
     """The unit a layer's thickness is shown in when the window's unit is ``unit``."""
     return "mil" if unit == "oz" and not copper else unit
+
+
+def rho_to_shown(rho_ohm_mm: float, unit: str) -> float:
+    """A resistivity in Ω·mm as shown in ``unit``: µΩ·cm, or a conductivity in MS/m or
+    S/m. Zero (a layer's 'default') stays zero."""
+    if rho_ohm_mm <= 0:
+        return 0.0
+    if unit == "µΩ·cm":
+        return rho_ohm_mm / UOHM_CM
+    sigma = 1.0 / (rho_ohm_mm * 1e-3)                # S/m
+    return sigma / 1e6 if unit == "MS/m" else sigma
+
+
+def rho_from_shown(value: float, unit: str) -> float:
+    """A value shown in ``unit`` as a resistivity in Ω·mm (zero stays zero)."""
+    if value <= 0:
+        return 0.0
+    if unit == "µΩ·cm":
+        return value * UOHM_CM
+    sigma = value * 1e6 if unit == "MS/m" else value
+    return 1e3 / sigma
 
 
 def full_order(stackup: Stackup) -> list:
@@ -137,6 +168,18 @@ class StackupWindow(QDialog):
         top.addStretch(1)
         top.addWidget(QLabel("Thickness unit", self))
         top.addWidget(self.cmb_unit)
+        self.cmb_rho_unit = QComboBox(self)
+        for u, (what, *_rest) in RHO_UNITS.items():
+            self.cmb_rho_unit.addItem(f"{what} ({u})", u)
+        self.cmb_rho_unit.setToolTip("Show and type copper as a resistivity in µΩ·cm, or as "
+                                     "a conductivity (σ = 1/ρ) in MS/m or S/m, as Sigrity "
+                                     "and SIwave give it. Only the display changes.")
+        rho_unit = QSettings("KiPI", "KiPI").value("stackup/copper_unit", "µΩ·cm")
+        self.cmb_rho_unit.setCurrentIndex(max(0, self.cmb_rho_unit.findData(rho_unit)))
+        self.cmb_rho_unit.currentIndexChanged.connect(self._rho_unit_changed)
+        top.addSpacing(12)
+        top.addWidget(QLabel("Copper as", self))
+        top.addWidget(self.cmb_rho_unit)
 
         self.table = QTableWidget(0, len(COLS), self)
         self.table.setHorizontalHeaderLabels(COLS)
@@ -157,16 +200,15 @@ class StackupWindow(QDialog):
         g_cu = QGroupBox("Copper", self)
         f = QFormLayout(g_cu)
         self.spin_rho = _spin(0.5, 100.0, 1.724, 3, " µΩ·cm", 0.01)
-        self.spin_rho.setToolTip("Resistivity at 20 °C of every layer without its own value, "
-                                 "and of via barrel plating. Annealed copper is 1.724 µΩ·cm.")
         self.spin_tcr = _spin(0.0, 0.02, 0.00393, 5, " /°C", 0.0001)
         self.spin_tcr.setToolTip("Temperature coefficient of resistance, used by the "
                                  "electro-thermal co-simulation. Copper is 0.00393 /°C.")
         f.addRow("Resistivity", self.spin_rho)
         f.addRow("TCR", self.spin_tcr)
-        for sp in (self.spin_rho, self.spin_tcr):
-            f.labelForField(sp).setToolTip(sp.toolTip())
-            sp.valueChanged.connect(self._copper_changed)
+        self._lbl_rho = f.labelForField(self.spin_rho)
+        f.labelForField(self.spin_tcr).setToolTip(self.spin_tcr.toolTip())
+        self.spin_rho.valueChanged.connect(self._rho_changed)
+        self.spin_tcr.valueChanged.connect(self._tcr_changed)
         note = QLabel("These apply to every copper layer left at the board's copper, and "
                       "to via plating. A layer's conductor, or a resistivity typed in the "
                       "table, overrides them; those are changed while unlocked. These two "
@@ -223,6 +265,7 @@ class StackupWindow(QDialog):
         lay.addLayout(settings)
         lay.addLayout(row)
         self.resize(1150, 600)
+        self._show_rho_unit()
         self._update_enabled()
 
     # ------------------------------------------------------------------ state
@@ -240,7 +283,7 @@ class StackupWindow(QDialog):
         self.chk_lock.setChecked(self._current is None or not self._current.edited)
         self.chk_lock.blockSignals(False)
         if setup is not None:
-            for sp, v in ((self.spin_rho, setup.settings.rho_ohm_mm / UOHM_CM),
+            for sp, v in ((self.spin_rho, self._shown_rho(setup.settings.rho_ohm_mm)),
                           (self.spin_tcr, setup.settings.tcr_per_c),
                           (self.spin_tand, setup.ac.loss_tangent),
                           (self.spin_er, setup.ac.default_er)):
@@ -255,6 +298,17 @@ class StackupWindow(QDialog):
 
     def unit(self) -> str:
         return self.cmb_unit.currentText()
+
+    def rho_unit(self) -> str:
+        """The unit copper is shown in: "µΩ·cm" (resistivity), "MS/m" or "S/m"."""
+        return self.cmb_rho_unit.currentData()
+
+    def _shown_rho(self, rho_ohm_mm: float) -> float:
+        """A resistivity as its field shows it. A conductivity is rounded to the places
+        shown (58.005 MS/m, not 58.004640371): only a value typed is written back."""
+        unit = self.rho_unit()
+        v = rho_to_shown(rho_ohm_mm, unit)
+        return v if unit == "µΩ·cm" else round(v, RHO_UNITS[unit][1])
 
     def reset(self):
         """Back to the imported thicknesses, materials, εr and k (the lock is left as it is)."""
@@ -301,7 +355,6 @@ class StackupWindow(QDialog):
         self._mat = dielectric_materials(st)
         self._k = dielectric_k(st)
         kicad_mats = dielectric_materials(self._imported) if self._imported else self._mat
-        overrides = self._setup.settings.rho_by_layer if self._setup is not None else {}
         self.table.setRowCount(len(self._order))
         d = 0
         for i, e in enumerate(self._order):
@@ -342,12 +395,10 @@ class StackupWindow(QDialog):
                 k = QTableWidgetItem()
                 k.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, C_K, k)
-                rho = _spin(0.0, 100.0, overrides.get(e.name, 0.0) / UOHM_CM, 3,
-                            " µΩ·cm", 0.01)
+                rho = UnitSpinBox(self.table)
                 rho.setSpecialValueText("default")
                 rho.setFrame(False)
-                rho.setToolTip(f"Resistivity of {e.name} at 20 °C ('default' uses the "
-                               "Resistivity setting below)")
+                rho.setProperty("layer", e.name)
                 rho.valueChanged.connect(partial(self._layer_rho_changed, e.name))
                 self.table.setCellWidget(i, C_RHO, rho)
                 self._rho_spins.append(rho)
@@ -370,6 +421,7 @@ class StackupWindow(QDialog):
                 self._k_spins.append(k)
                 self.table.setItem(i, C_RHO, QTableWidgetItem(""))
                 d += 1
+        self._show_rho_unit()
         self._show_values()
 
     def _fill_coating(self, i: int, c: Coating):
@@ -557,6 +609,42 @@ class StackupWindow(QDialog):
         QSettings("KiPI", "KiPI").setValue("stackup/thickness_unit", unit)
         self._show_values()
 
+    def _rho_unit_changed(self, *_):
+        QSettings("KiPI", "KiPI").setValue("stackup/copper_unit", self.rho_unit())
+        self._show_rho_unit()
+
+    def _show_rho_unit(self):
+        """The copper fields in the unit chosen: the board's resistivity or conductivity,
+        and each layer's, with their labels. Nothing in the setup changes."""
+        unit = self.rho_unit()
+        what, decimals, step, (lo, hi), layer_hi = RHO_UNITS[unit]
+        resistivity = unit == "µΩ·cm"
+        settings = self._setup.settings if self._setup is not None else None
+        self.table.horizontalHeaderItem(C_RHO).setText(f"{what} at 20 °C")
+        self._lbl_rho.setText(what)
+        tip = (f"{what} at 20 °C of every layer without its own value, and of via barrel "
+               "plating. Annealed copper is "
+               + ("1.724 µΩ·cm." if resistivity else
+                  f"{rho_to_shown(1.724 * UOHM_CM, unit):.{decimals}f} {unit}."))
+        self.spin_rho.setToolTip(tip)
+        self._lbl_rho.setToolTip(tip)
+        rho = settings.rho_ohm_mm if settings is not None else 1.724 * UOHM_CM
+        fields = [(self.spin_rho, lo, hi, rho)]
+        for spin in self._rho_spins:
+            name = spin.property("layer")
+            spin.setToolTip(f"{what} of {name} at 20 °C ('default' uses the {what} "
+                            "setting below)")
+            own = settings.rho_by_layer.get(name, 0.0) if settings is not None else 0.0
+            fields.append((spin, 0.0, layer_hi, own))
+        for spin, a, b, value in fields:
+            spin.blockSignals(True)
+            spin.setSuffix(f" {unit}")
+            spin.setShownDecimals(decimals)
+            spin.setRange(a, b)
+            spin.setSingleStep(step)
+            spin.setValue(self._shown_rho(value))
+            spin.blockSignals(False)
+
     # ------------------------------------------------------------------ edits
     def _lock_toggled(self, locked: bool):
         self._update_enabled()
@@ -625,12 +713,18 @@ class StackupWindow(QDialog):
             self.stackup_changed.emit(st)
 
     # ------------------------------------------------------------------ copper settings
-    def _copper_changed(self, *_):
+    def _rho_changed(self, value: float):
+        """The board's resistivity, typed in the unit shown. Each field writes only its own
+        setting, so a conductivity rounded for display is never written back (#264)."""
         if self._setup is None:
             return
-        s = self._setup.settings
-        s.rho_ohm_mm = self.spin_rho.value() * UOHM_CM
-        s.tcr_per_c = self.spin_tcr.value()
+        self._setup.settings.rho_ohm_mm = rho_from_shown(value, self.rho_unit())
+        self.settings_changed.emit()
+
+    def _tcr_changed(self, value: float):
+        if self._setup is None:
+            return
+        self._setup.settings.tcr_per_c = value
         self.settings_changed.emit()
 
     def _dielectric_changed(self, *_):
@@ -641,12 +735,13 @@ class StackupWindow(QDialog):
         self.settings_changed.emit()
 
     def _layer_rho_changed(self, name: str, value: float):
-        """A resistivity typed for a layer; 'default' also drops its conductor."""
+        """A resistivity (or conductivity) typed for a layer; 'default' also drops its
+        conductor."""
         if self._setup is None:
             return
         s = self._setup.settings
         if value > 0:
-            s.rho_by_layer[name] = value * UOHM_CM
+            s.rho_by_layer[name] = rho_from_shown(value, self.rho_unit())
         else:
             s.rho_by_layer.pop(name, None)
             s.tcr_by_layer.pop(name, None)
@@ -677,7 +772,7 @@ class StackupWindow(QDialog):
             return
         spin = self._rho_spins[list(self._cond_boxes).index(layer)]
         spin.blockSignals(True)
-        spin.setValue(s.rho_by_layer.get(layer, 0.0) / UOHM_CM)
+        spin.setValue(self._shown_rho(s.rho_by_layer.get(layer, 0.0)))
         spin.blockSignals(False)
         self._show_conductor(layer)
         self.settings_changed.emit()
