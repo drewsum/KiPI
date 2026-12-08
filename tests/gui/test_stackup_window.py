@@ -16,7 +16,7 @@ from qtpy.QtWidgets import QApplication  # noqa: E402
 from kipi.core.model.stackup import dielectric_er, thicknesses  # noqa: E402
 from kipi.dc.pi.model import PISetup  # noqa: E402
 from kipi.gui.stackup_window import (  # noqa: E402
-    C_K, C_THK, UOHM_CM, StackupWindow, row_unit,
+    C_K, C_RHO, C_THK, UOHM_CM, StackupWindow, rho_from_shown, rho_to_shown, row_unit,
 )
 from phase_boards import board  # noqa: E402
 
@@ -162,6 +162,63 @@ def test_resistivity_and_tcr_edit_the_setup(app, unit_setting):
     # Locked: the board's resistivity still edits; a layer's own is locked with the rest.
     assert win.chk_lock.isChecked() and win.spin_rho.isEnabled()
     assert win._rho_spins[0].isReadOnly()
+
+
+@pytest.mark.parametrize("unit, annealed", [("µΩ·cm", 1.724), ("MS/m", 58.0046),
+                                            ("S/m", 5.80046e7)])
+def test_rho_conversions(unit, annealed):
+    rho = 1.724 * UOHM_CM
+    assert rho_to_shown(rho, unit) == pytest.approx(annealed, rel=1e-5)
+    assert rho_from_shown(rho_to_shown(rho, unit), unit) == pytest.approx(rho)
+    assert rho_to_shown(0.0, unit) == 0.0 and rho_from_shown(0.0, unit) == 0.0
+
+
+def test_copper_shown_as_conductivity_edits_the_resistivity(app, unit_setting):
+    """#264: copper typed as a conductivity is kept as a resistivity."""
+    st = board().stackup
+    setup = PISetup()
+    win = StackupWindow()
+    win.set_board(st, setup=setup)
+    win.chk_lock.setChecked(False)
+    name = st.copper[0].name
+    setup.settings.rho_by_layer[name] = 1.9 * UOHM_CM
+    win.set_board(st, setup=setup)
+    win.chk_lock.setChecked(False)
+    win.cmb_rho_unit.setCurrentIndex(win.cmb_rho_unit.findData("MS/m"))
+    assert unit_setting["stackup/copper_unit"] == "MS/m"
+    # Showing it differently edits nothing.
+    assert setup.settings.rho_ohm_mm == pytest.approx(1.724 * UOHM_CM)
+    assert setup.settings.rho_by_layer == {name: pytest.approx(1.9 * UOHM_CM)}
+    assert win.spin_rho.value() == 58.005                        # rounded as shown
+    win.spin_tcr.setValue(0.004)                                 # leaves the resistivity
+    assert setup.settings.rho_ohm_mm == pytest.approx(1.724 * UOHM_CM, rel=1e-9)
+    assert win._rho_spins[0].value() == pytest.approx(100 / 1.9, abs=1e-3)
+    assert win._rho_spins[1].value() == 0.0                      # still 'default'
+    assert win.table.horizontalHeaderItem(C_RHO).text().startswith("Conductivity")
+    hdr = win.table.horizontalHeaderItem(C_RHO).text()
+    assert win.table.columnWidth(C_RHO) >= win.table.fontMetrics().horizontalAdvance(hdr)
+    win.spin_rho.setValue(50.0)
+    assert setup.settings.rho_ohm_mm == pytest.approx(2.0 * UOHM_CM)
+    win._rho_spins[0].setValue(40.0)
+    assert setup.settings.rho_by_layer[name] == pytest.approx(2.5 * UOHM_CM)
+    win.cmb_rho_unit.setCurrentIndex(win.cmb_rho_unit.findData("S/m"))
+    assert win._rho_spins[0].value() == pytest.approx(4e7)
+    assert win.table.columnWidth(C_RHO) >= win._rho_spins[0].sizeHint().width()
+    win._rho_spins[0].lineEdit().setText("5e7")
+    win._rho_spins[0].interpretText()
+    assert setup.settings.rho_by_layer[name] == pytest.approx(2.0 * UOHM_CM)
+    # A conductor chosen shows as its conductivity.
+    box = win._cond_boxes[name]
+    box.setCurrentIndex(box.findData("Aluminum"))
+    assert win._rho_spins[0].value() == round(1e8 / 2.65)
+    assert setup.settings.rho_by_layer[name] == pytest.approx(2.65 * UOHM_CM, rel=1e-9)
+    win.cmb_rho_unit.setCurrentIndex(win.cmb_rho_unit.findData("µΩ·cm"))
+    assert win._rho_spins[0].value() == pytest.approx(2.65)
+    assert win.spin_rho.value() == pytest.approx(2.0)
+    assert win.table.horizontalHeaderItem(C_RHO).text().startswith("Resistivity")
+    # The unit chosen is remembered.
+    unit_setting["stackup/copper_unit"] = "MS/m"
+    assert StackupWindow().rho_unit() == "MS/m"
 
 
 def test_loss_tangent_and_default_er_edit_the_ac_setup(app, unit_setting):
