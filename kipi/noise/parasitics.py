@@ -109,6 +109,11 @@ class HotLoopReport:
     qrr_c: float = DEFAULT_QRR_C    # swept out on the hard edge
     qrr_default: bool = True
     traced: bool = False            # the loops run through the copper (#187)
+    # The loop solved with PyPEEC (kipi.noise.peec.hot_loop.PeecLoop), when asked for and it
+    # ran: loop_l_h and r_loop_ohm are then its values at the ringing frequency, and
+    # loop_l_fast_h the fast estimate's.
+    peec: Optional[object] = None
+    loop_l_fast_h: Optional[float] = None
 
 
 @dataclass
@@ -521,6 +526,50 @@ def switch_node_copper_f(board: _Board, net: str) -> float:
     return total
 
 
+def _peec_layers(board: _Board, dev_layer: int, plane_id: Optional[int]) -> List[int]:
+    """The copper layers the PEEC solve models: from the devices' side to the image plane
+    (the next layer inward without one)."""
+    order = list(board.order)
+    i = order.index(dev_layer)
+    if plane_id in order:
+        j = order.index(plane_id)
+    else:
+        j = min(i + 1, len(order) - 1) if i == 0 else max(i - 1, 0)
+    lo, hi = min(i, j), max(i, j)
+    return order[lo:hi + 1]
+
+
+def _peec_loop(snap, board: _Board, phase: AggressorPhase, hot_caps, hot_net: str, gnd: str,
+               dev_layer: int, plane_id: Optional[int], rds: float, cell_mm: float,
+               index: int, notes: List[str], progress: ProgressReporter):
+    """The hot loop solved with PyPEEC, or None (not installed, or it failed: noted)."""
+    from kipi.noise import peec
+    if not peec.available():
+        notes.append("The PEEC loop solver needs PyPEEC (pip install pypeec): the fast "
+                     "estimate is used")
+        return None
+    from kipi.noise.peec.hot_loop import solve_hot_loop
+    if not phase.switch_net:
+        notes.append("The PEEC loop solver needs the phase's switch node: the fast estimate "
+                     "is used")
+        return None
+    layers = _peec_layers(board, dev_layer, plane_id)
+    progress.check_cancel()
+    progress.info(f"  Phase {index}: solving the hot loop with PEEC "
+                  f"({cell_mm:g} mm cells, {', '.join(board.stack.layer(l).name for l in layers)})")
+    try:
+        loop = solve_hot_loop(snap, phase.high_side, phase.low_side, phase.switch_net,
+                              hot_caps, hot_net, gnd, layers, rds, phase.package_l_h, cell_mm,
+                              log=lambda m: progress.info(f"  Phase {index}: {m}"))
+    except Exception as exc:                                  # noqa: BLE001
+        notes.append(f"The PEEC loop solve failed ({exc}): the fast estimate is used")
+        return None
+    for line in loop.lines():
+        progress.info(f"  Phase {index}: {line}")
+    notes.extend(loop.notes)
+    return loop
+
+
 def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, index: int,
                  topology: str, vin: float, vout: float, vin_net: str, vout_net: str,
                  gnd_net: str, min_zeta: float = 0.0,
@@ -680,6 +729,15 @@ def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, ind
     c_cu = switch_node_copper_f(board, phase.switch_net)
     c_sw = coss + c_cu
     rds = phase.rds_on_hs_ohm if phase.rds_on_hs_ohm is not None else DEFAULT_RDS_ON_OHM
+    peec_loop, loop_l_fast = None, None
+    if setup.noise.loop_solver == "peec" and hot_caps and hs is not None and ls is not None:
+        peec_loop = _peec_loop(snap, board, phase, hot_caps, hot_net, gnd, dev_layer, plane_id,
+                               rds, setup.noise.peec_cell_mm, index, notes, progress)
+        if peec_loop is not None:
+            loop_l_fast = loop_l
+            l_hf = peec_loop.l_h()
+            f_guess = 1.0 / (2 * math.pi * math.sqrt(l_hf * c_sw)) if l_hf > 0 and c_sw > 0                 else None
+            loop_l = peec_loop.l_h(f_guess)
     f_ring = None
     zeta = zeta_loop = 1.0
     r_loop = rds + esr
@@ -694,6 +752,10 @@ def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, ind
             t = board.thickness(dev_layer)
             cu_r = dc_r * max(t / min(t, 2 * delta), 1.0)
         r_loop = rds + esr + cu_r
+        if peec_loop is not None:
+            # Rds(on), the ESRs and the copper at f_ring, as the solve found them (the
+            # copper's skin effect only as far as the cells through the foil resolve it).
+            r_loop = max(peec_loop.r_ohm(f_ring), rds)
         zeta_loop = 0.5 * r_loop * math.sqrt(c_sw / loop_l)
         zeta = max(zeta_loop, min_zeta)
     elif loop_l <= 0:
@@ -703,7 +765,7 @@ def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, ind
         notes.append(ind_note)
     report = HotLoopReport(index, loop_l, pkg, hot_loops, c_sw, coss, coss_default, c_cu,
                            r_loop, f_ring, zeta, plane_name, notes, zeta_loop, qrr,
-                           qrr_default, traced_all)
+                           qrr_default, traced_all, peec_loop, loop_l_fast)
     if ind_loop is not None and plane_id is None:
         # No plane under the device: the one under the inductor takes its images.
         z_plane, _, plane_id = board.plane_under(ind_layer, _footprint(ind_pads))

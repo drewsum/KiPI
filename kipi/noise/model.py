@@ -289,6 +289,12 @@ class NoiseSettings:
     # ground coupling.
     board_model: bool = True
     field_per_decade: int = 10
+    # How the hot loop's inductance is found: "fast" (each capacitor's loop traced or drawn,
+    # the capacitors' branches in parallel) or "peec" (the copper solved with PyPEEC as an
+    # N-port between the pads, closed through the parts: kipi.noise.peec), on cells of
+    # peec_cell_mm in the board plane.
+    loop_solver: str = "fast"
+    peec_cell_mm: float = 0.25
     # Which victims a solve covers: "all", "none" (the waveforms only) or one's name.
     victims: str = "all"
     # Scan the signal nets near the aggressor (kipi.noise.scan): those within scan_radius_mm

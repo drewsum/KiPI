@@ -20,7 +20,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -38,7 +38,8 @@ LOOP_COLORS = ("#ff9a1f", "#2ad4ff", "#8cff3a", "#ff5ec8", "#ffe14d", "#b48bff",
 ARROW_SPACING_MM = 2.0
 MAX_ARROWS = 2000                   # a loop's cones at most: spaced wider beyond that
 # The field view: kinds, the slice's default height over the top copper, the animation.
-FIELD_KINDS = (("off", "Off"), ("H", "H field (magnetic)"), ("E", "E field (electric)"))
+FIELD_KINDS = (("off", "Off"), ("H", "H field (magnetic)"), ("E", "E field (electric)"),
+               ("J", "Hot-loop current density (PEEC)"))
 FIELD_HEIGHT_MM = 1.0
 FIELD_FRAMES = 96
 FIELD_FRAME_MS = 40
@@ -98,8 +99,65 @@ class FieldOverlay:
     note: str = ""
 
 
+def _peec_maps(result) -> Dict[str, tuple]:
+    """The PEEC current density maps of a result's hot loops: key -> (phase, JMap)."""
+    out = {}
+    for h in getattr(result, "hot_loops", []) if result is not None else []:
+        loop = getattr(h, "peec", None)
+        for m in getattr(loop, "maps", []) if loop is not None else []:
+            out[f"J:{h.phase}:{m.layer}:{m.f_hz:g}"] = (h.phase, m)
+    return out
+
+
+def _f_label(f: float) -> str:
+    for u, s in ((1e9, "GHz"), (1e6, "MHz"), (1e3, "kHz")):
+        if f >= u:
+            return f"{f / u:g} {s}"
+    return f"{f:g} Hz"
+
+
+def _j_overlay(result, keys: Sequence[str]) -> Optional[FieldOverlay]:
+    """The hot loop's current density (PEEC) on the ticked layers and frequencies: each
+    cell's strongest of them, drawn at the highest of their layers."""
+    maps = _peec_maps(result)
+    chosen = [maps[k][1] for k in keys if k in maps]
+    if not chosen:
+        return None
+    m0 = chosen[0]
+    same = [m for m in chosen if (m.nx, m.ny, m.x0, m.y0) == (m0.nx, m0.ny, m0.x0, m0.y0)]
+    mag = np.fmax.reduce([m.magnitude.astype(float) for m in same])
+    vec = np.zeros((len(mag), 3))
+    best = np.nanargmax(np.stack([np.nan_to_num(m.magnitude, nan=-1.0) for m in same]), axis=0)
+    for i, m in enumerate(same):
+        sel = best == i
+        vec[sel, :2] = m.vectors[sel]
+    ix, iy = np.meshgrid(np.arange(m0.nx), np.arange(m0.ny))
+    z = max(m.z_mm for m in same)
+    pts = np.column_stack([m0.x0 + ix.ravel() * m0.d, m0.y0 + iy.ravel() * m0.d,
+                           np.full(ix.size, z)])
+    top = float(np.nanmax(mag)) if np.isfinite(mag).any() else 1.0
+    limits = (top / 10 ** FIELD_DECADES, top)
+    i = int(np.nanargmax(mag))
+    names = ", ".join(f"{m.layer_name} at {_f_label(m.f_hz)}" for m in same)
+    note = (f"Hot-loop current density (PEEC) per ampere of loop current, {names}: each "
+            f"cell's strongest through the foil, up to {top:.3g} A/mm² at "
+            f"({pts[i, 0]:.1f}, {pts[i, 1]:.1f}) mm, drawn over the top copper. At low frequency the current spreads "
+            "out over the copper (resistance); at high frequency the return current runs "
+            "under the forward path (inductance)")
+    if len(same) < len(chosen):
+        note += "; the ticked maps of another phase are not shown with these"
+    return FieldOverlay("Current density per A of loop (A/mm²)", "A/mm²", pts, m0.nx, m0.ny,
+                        mag, vec, limits, None, FIELD_FRAME_MS, note)
+
+
 def field_choices(result, kind: str) -> List[tuple]:
-    """The sources of ``kind`` ("H" or "E") a result has: (key, label)."""
+    """The sources of ``kind`` ("H", "E", or "J" for the PEEC current density) a result
+    has: (key, label)."""
+    if kind == "J":
+        maps = _peec_maps(result)
+        phases = len({p for p, _ in maps.values()})
+        return [(k, (f"Phase {p}: " if phases > 1 else "") +
+                 f"{m.layer_name} at {_f_label(m.f_hz)}") for k, (p, m) in maps.items()]
     fs = getattr(result, "fields", None) if result is not None else None
     if fs is None or kind not in ("H", "E"):
         return []
@@ -186,6 +244,8 @@ def field_overlay(result, kind: str, keys: Sequence[str], height_mm: float = FIE
                   animate: bool = False) -> Optional[FieldOverlay]:
     """The field of the sources ``keys`` of ``kind`` on a slice ``height_mm`` over the
     top copper, or None (off, no such sources, or a result without fields)."""
+    if kind == "J":
+        return _j_overlay(result, keys)
     views = field_views(result)
     if views is None or kind not in ("H", "E"):
         return None

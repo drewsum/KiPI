@@ -1,0 +1,452 @@
+"""Board N-port extraction with PyPEEC (optional dependency) and the small circuit solve
+that closes a loop through lumped parts: loop impedance and HF current density.
+
+1. **Board N-port.** The copper of the chosen nets on the chosen layers, cropped to a box,
+   becomes a voxel layer stack (PyPEEC's shape mesher; vias as copper columns). Every
+   terminal (a part's pads on one net) is a source; per net one is the reference (0 V), the
+   others are driven with 1 A in turn, which gives the impedance matrix between the pads.
+2. **Circuit.** Parts are lumped R + jωL (+ 1/jωC) between terminals and the test port a
+   1 A source; a small MNA solve with the board's Z(f) gives the port impedance and the
+   terminal currents, whose superposition of PyPEEC fields is the loop's current density.
+
+PyPEEC is quasi-magnetostatic (no capacitance between conductors), FFT-accelerated voxel
+PEEC (T. Guillod, https://pypeec.otvam.ch). Units: mm in, SI into PyPEEC.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import shapely
+from shapely.affinity import scale
+from shapely.geometry import box, mapping
+
+from kipi.core.geometry.copper import net_layer_copper, poly_to_shapely
+
+RHO_CU = 1.72e-8                  # Ω·m
+
+
+@dataclass(frozen=True)
+class Terminal:
+    """Pads of part ``ref`` with numbers ``pins`` (all of them if empty) on ``net`` (any
+    net if empty): one node of the circuit."""
+    ref: str
+    pins: Tuple[str, ...] = ()
+    net: str = ""
+
+    @property
+    def name(self) -> str:
+        net = "".join(c if c.isalnum() else "_" for c in self.net)
+        return f"T_{self.ref}_{'_'.join(self.pins) or 'all'}_{net}"
+
+    def label(self) -> str:
+        return f"{self.ref}[{','.join(self.pins)}]" if self.pins else f"{self.ref} {self.net}"
+
+
+@dataclass
+class Lumped:
+    name: str
+    a: Terminal
+    b: Terminal
+    r: float = 0.0                # Ω
+    l: float = 0.0                # H
+    c: Optional[float] = None     # F (None: no series capacitor)
+
+    def z(self, f: float) -> complex:
+        w = 2 * math.pi * f
+        return self.r + 1j * w * self.l + (1 / (1j * w * self.c) if self.c and f > 0 else 0)
+
+
+@dataclass
+class Port:
+    plus: Terminal
+    minus: Terminal
+
+
+@dataclass
+class Board:
+    """What PyPEEC computed: per frequency the N-port Z and each excitation's fields."""
+    freqs: List[float]
+    terminals: List[Terminal]             # all terminals
+    net_of: Dict[Terminal, str]
+    refs: Dict[str, Terminal]             # net -> its reference terminal
+    ports: List[Terminal]                 # the current-driven terminals (N-port order)
+    Z: Dict[float, np.ndarray]            # f -> (N, N)
+    J: Dict[float, np.ndarray]            # f -> (N, n_vox, 3) current density per 1 A
+    pts: np.ndarray                       # (n_vox, 3) voxel centres, mm
+    vox_layer: np.ndarray                 # (n_vox,) layer id per voxel (-1: via/gap)
+    layer_name: Dict[int, str]
+    d: Tuple[float, float, float]         # voxel size, mm
+    pad_polys: Dict[int, list] = field(default_factory=dict)
+    stats: dict = field(default_factory=dict)
+
+
+def _pads(snap, t: Terminal):
+    pads = [p for p in snap.pads if p.footprint == t.ref and (not t.pins or p.number in t.pins)
+            and (not t.net or p.net == t.net)]
+    if not pads:
+        raise ValueError(f"No pads of {t.label()} on the board")
+    return pads
+
+
+def _to_m(g):
+    return scale(g, 1e-3, 1e-3, origin=(0, 0))
+
+
+def _shapes(geom, layers: List[str]) -> list:
+    """PyPEEC geojson shapes of a shapely geometry (mm) on ``layers``."""
+    out = []
+    geoms = getattr(geom, "geoms", [geom])
+    for g in geoms:
+        if g.is_empty or g.area <= 0:
+            continue
+        out.append({"shape_layer": layers, "shape_operation": "add", "shape_type": "geojson",
+                    "shape_data": {"buffer": 0.0, "data": mapping(_to_m(g))}})
+    return out
+
+
+def _quiet_pypeec():
+    """PyPEEC logs every step at DEBUG through scilogger, which takes its levels from the
+    ini file named by $SCILOGGER when it is first imported: name one that keeps warnings
+    only (unless the user named their own). Its worker processes inherit it."""
+    import os
+    import sys
+    import tempfile
+    if "SCILOGGER" in os.environ or "scilogger" in sys.modules:
+        return
+    path = os.path.join(tempfile.gettempdir(), "kipi_scilogger.ini")
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("[GLOBAL]\nLEVEL_DEFAULT = WARNING\n")
+    except OSError:
+        return
+    os.environ["SCILOGGER"] = path
+
+
+def min_clearance(snap, nets: Sequence[str], layers: Sequence[int], crop) -> Optional[float]:
+    """The smallest gap (mm) between copper of different ``nets`` on any of ``layers``
+    within ``crop``, via columns included. The voxels must be smaller than it: a gap no
+    voxel centre falls in leaves the two nets' voxels touching, which shorts them."""
+    crop_poly = box(*crop)
+    best = None
+    for l in layers:
+        per = {}
+        for net in nets:
+            g = net_layer_copper(snap, net, l, cut_drills=False)
+            cols = [shapely.Point(v.position).buffer(max(v.drill_mm, 0.25) / 2, quad_segs=4)
+                    for v in snap.vias if v.net == net and l in v.layers]
+            parts = [x for x in [g, *cols] if x is not None and not x.is_empty]
+            if parts:
+                u = shapely.union_all(parts).intersection(crop_poly)
+                if not u.is_empty:
+                    per[net] = u
+        names = list(per)
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                d = per[names[i]].distance(per[names[j]])
+                best = d if best is None else min(best, d)
+    return best
+
+
+def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: Sequence[Terminal],
+            freqs: Sequence[float], dxy: float = 0.1, dz: Optional[float] = None,
+            refs: Optional[Dict[str, Terminal]] = None, tolerance: Optional[dict] = None,
+            verbose: bool = False, n_jobs: int = 0, log=None) -> Board:
+    """The board N-port between ``terminals``; ``log`` (a callable) gets progress lines."""
+    if not verbose:
+        _quiet_pypeec()
+    import pypeec
+    st = snap.stackup
+    lay = {c.id: c for c in st.copper}
+    layers = sorted(layers, key=lambda l: lay[l].index)          # top first
+    dz = dz or min(lay[l].thickness_mm for l in layers)
+    crop_poly = box(*crop)
+
+    # Layer stack, bottom to top: copper layers and the gaps between them, in dz steps.
+    stack, zinfo = [], {}
+    bottom_up = list(reversed(layers))
+    for k, l in enumerate(bottom_up):
+        n = max(1, round(lay[l].thickness_mm / dz))
+        stack.append({"n_layer": n, "tag_layer": f"L{l}"})
+        zinfo[f"L{l}"] = n
+        if k + 1 < len(bottom_up):
+            up = bottom_up[k + 1]
+            gap = lay[up].z_bottom_mm - lay[l].z_top_mm
+            ng = max(1, round(gap / dz))
+            stack.append({"n_layer": ng, "tag_layer": f"G{l}"})
+            zinfo[f"G{l}"] = ng
+    gap_tag = {l: f"G{l}" for l in bottom_up[:-1]}               # gap above layer l
+
+    # Terminals: the pads' copper on the modelled layers.
+    term_geom: Dict[Terminal, Dict[int, object]] = {}
+    net_of: Dict[Terminal, str] = {}
+    for t in terminals:
+        pads = _pads(snap, t)
+        nets_t = {p.net for p in pads}
+        if len(nets_t) != 1:
+            raise ValueError(f"{t.label()}: pads on several nets {sorted(nets_t)}")
+        net_of[t] = nets_t.pop()
+        per = {}
+        for p in pads:
+            for l, ps in p.shapes.items():
+                if l in lay and l in layers:
+                    g = shapely.union_all([poly_to_shapely(q) for q in ps]).intersection(crop_poly)
+                    per[l] = g if l not in per else per[l].union(g)
+        if not per:
+            raise ValueError(f"{t.label()}: no pad copper on the modelled layers")
+        term_geom[t] = per
+
+    # Copper pieces per net and layer; keep only those connected (through vias) to a
+    # terminal: PyPEEC needs a source on every conductor, and a piece no terminal reaches
+    # carries at most eddy currents (left out of this proof of concept).
+    pieces = []                                            # (net, layer, polygon)
+    for net in nets:
+        for l in layers:
+            g = net_layer_copper(snap, net, l, cut_drills=False)
+            if g is None or g.is_empty:
+                continue
+            g = g.intersection(crop_poly)
+            pieces += [(net, l, q) for q in getattr(g, "geoms", [g]) if q.area > 0]
+    parent = list(range(len(pieces)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for v in snap.vias:
+        pt = shapely.Point(v.position)
+        hit = [i for i, (net, l, q) in enumerate(pieces)
+               if net == v.net and l in v.layers and q.intersects(pt)]
+        for i in hit[1:]:
+            parent[find(i)] = find(hit[0])
+    live = set()
+    for t, per in term_geom.items():
+        for i, (net, l, q) in enumerate(pieces):
+            if net == net_of[t] and l in per and q.intersects(per[l]):
+                live.add(find(i))
+    dropped = [i for i in range(len(pieces)) if find(i) not in live]
+    pieces = [p for i, p in enumerate(pieces) if find(i) in live]
+
+    shapes: Dict[str, list] = {}
+    for net in nets:
+        dom = f"N_{net}"
+        shapes[dom] = []
+        for pnet, l, q in pieces:
+            if pnet == net:
+                shapes[dom] += _shapes(q, [f"L{l}"])
+        # vias: copper columns through the gaps they cross between modelled layers
+        for v in snap.vias:
+            if v.net != net or not crop_poly.contains(shapely.Point(v.position)):
+                continue
+            if not any(pn == net and q.intersects(shapely.Point(v.position))
+                       for pn, _, q in pieces):
+                continue                                   # via on a dropped piece
+            spans = sorted([l for l in v.layers if l in layers], key=lambda l: lay[l].index)
+            if len(spans) < 2:
+                continue
+            # the spanned copper layers and every gap between the top and bottom one
+            # (gap_tag[l] is the gap above layer l)
+            top_i, bot_i = lay[spans[0]].index, lay[spans[-1]].index
+            tags = [f"L{l}" for l in layers if top_i <= lay[l].index <= bot_i] + \
+                   [gap_tag[l] for l in bottom_up[:-1] if top_i < lay[l].index <= bot_i]
+            col = shapely.Point(v.position).buffer(max(v.drill_mm, 0.25) / 2, quad_segs=4)
+            shapes[dom] += _shapes(col, sorted(set(tags)))
+        if not shapes[dom]:
+            del shapes[dom]
+    for t, per in term_geom.items():
+        shapes[t.name] = [s for l, g in per.items() for s in _shapes(g, [f"L{l}"])]
+
+    xmin, ymin, xmax, ymax = crop
+    geometry = {
+        "mesh_type": "shape",
+        "data_voxelize": {
+            "param": {"dx": dxy * 1e-3, "dy": dxy * 1e-3, "dz": dz * 1e-3, "cz": 0.0,
+                      "simplify": 1e-7, "construct": None,
+                      "xy_min": [xmin * 1e-3, ymin * 1e-3], "xy_max": [xmax * 1e-3, ymax * 1e-3]},
+            "layer_stack": stack,
+            "geometry_shape": shapes,
+        },
+        "data_point": {"check_cloud": False, "filter_cloud": False, "pts_cloud": []},
+        "data_resampling": {"use_reduce": False, "use_resample": False,
+                            "resampling_factor": [1, 1, 1]},
+        "data_conflict": {"resolve_rules": True, "resolve_random": False,
+                          "conflict_rules": [
+                              {"domain_resolve": [d for d in shapes if d.startswith("N_")],
+                               "domain_keep": [t.name for t in terminals]}]},
+        "data_integrity": {"check_integrity": False, "domain_connected": {},
+                           "domain_adjacent": {}},
+    }
+    t0 = time.perf_counter()
+    vox = pypeec.run_mesher_data(geometry)
+    t_mesh = time.perf_counter() - t0
+    if log:
+        log(f"PEEC mesh: {len(pieces)} copper pieces ({len(dropped)} without a terminal left "
+            f"out), {len(terminals)} terminals, in {t_mesh:.1f} s")
+
+    # Reference terminal per net (given, or the first terminal on it), the rest are ports.
+    refs = dict(refs or {})
+    for t in terminals:
+        refs.setdefault(net_of[t], t)
+    ports = [t for t in terminals if refs[net_of[t]] != t]
+
+    problem = {
+        "material_def": {"copper": {"domain_list": list(shapes), "material_type": "electric",
+                                    "orientation_type": "isotropic", "var_type": "lumped"}},
+        "source_def": {t.name: {"domain_list": [t.name],
+                                "source_type": "voltage" if t in refs.values() else "current",
+                                "var_type": "lumped"} for t in terminals},
+        "sweep_solver": {},
+    }
+    for f in freqs:
+        for k, exc in enumerate(ports):
+            sv = {}
+            for t in terminals:
+                if t in refs.values():
+                    sv[t.name] = {"V_re": 0.0, "V_im": 0.0, "Z_re": 1e-9, "Z_im": 0.0}
+                else:
+                    sv[t.name] = {"I_re": 1.0 if t == exc else 0.0, "I_im": 0.0,
+                                  "Y_re": 1e-9, "Y_im": 0.0}
+            problem["sweep_solver"][f"f{f:g}_p{k}"] = {
+                "init": None,
+                "param": {"freq": float(f), "material_val": {"copper": {"rho_re": RHO_CU,
+                                                                         "rho_im": 0.0}},
+                          "source_val": sv}}
+
+    import yaml
+    tol = tolerance or yaml.safe_load(_default_tol())
+    if n_jobs:
+        tol["parallel_sweep"] = {"n_jobs": n_jobs, "n_threads": None}
+    t0 = time.perf_counter()
+    sol = pypeec.run_solver_data(vox, problem, tol)
+    t_solve = time.perf_counter() - t0
+    if not sol.get("status", False):
+        raise RuntimeError("The PyPEEC solve failed")
+
+    init = sol["data_init"]
+    pts = np.asarray(init["pts_net_c"]) * 1e3
+    vox_layer = _assign_layers(pts[:, 2], stack, dz)
+    Z, J = {}, {}
+    N = len(ports)
+    for f in freqs:
+        Zf = np.zeros((N, N), complex)
+        Jf = np.zeros((N, len(pts), 3), complex)
+        for k in range(N):
+            s = sol["data_sweep"][f"f{f:g}_p{k}"]
+            if not s["solution_ok"]:
+                raise RuntimeError(f"The PyPEEC solve at {f:g} Hz (terminal {k}) did not "
+                                   "converge")
+            for i, t in enumerate(ports):
+                Zf[i, k] = complex(s["source_values"][t.name]["V"])
+            Jf[k] = np.asarray(s["field_values"]["J_c"]["var"]) * 1e-6   # A/m² -> A/mm²
+        Z[f], J[f] = Zf, Jf
+
+    pad_polys = {l: [] for l in layers}
+    for p in snap.pads:
+        for l, ps in p.shapes.items():
+            if l in pad_polys:
+                for q in ps:
+                    g = poly_to_shapely(q)
+                    if g is not None and g.intersects(crop_poly):
+                        pad_polys[l].append((p.footprint, g))
+    st_ = init["problem_status"]
+    return Board(list(freqs), list(terminals), net_of, refs, ports, Z, J, pts, vox_layer,
+                 {l: lay[l].name for l in layers}, (dxy, dxy, dz), pad_polys,
+                 {"voxels": st_["n_voxel_used"], "faces": st_["n_face_used"],
+                  "grid": list(init["n"]), "t_mesh": t_mesh, "t_solve": t_solve,
+                  "dropped_pieces": len(dropped),
+                  "solves": len(freqs) * N, "stack": stack})
+
+
+def _default_tol() -> str:
+    """PyPEEC's example tolerance file (shipped inside its examples archive)."""
+    import io
+    import tarfile
+    from importlib.resources import files
+    with (files("pypeec.data") / "examples.tar.xz").open("rb") as fid:
+        with tarfile.open(fileobj=io.BytesIO(fid.read()), mode="r:xz") as tar:
+            m = next(m for m in tar.getmembers() if m.name.endswith("config/tolerance.yaml"))
+            return tar.extractfile(m).read().decode()
+
+
+def _assign_layers(z_mm: np.ndarray, stack: list, dz: float) -> np.ndarray:
+    """Layer id of each voxel from its z: the stack's bands bottom-up from the lowest z."""
+    z0 = z_mm.min() - dz / 2
+    out = np.full(len(z_mm), -1)
+    lo = z0
+    for s in stack:
+        hi = lo + s["n_layer"] * dz
+        if s["tag_layer"].startswith("L"):
+            out[(z_mm > lo - 1e-9) & (z_mm < hi + 1e-9)] = int(s["tag_layer"][1:])
+        lo = hi
+    return out
+
+
+# ----------------------------------------------------------------------------- circuit
+
+@dataclass
+class Result:
+    f: float
+    z: complex                    # port impedance
+    i_ports: np.ndarray           # current into each board port (A, for 1 A at the test port)
+    i_parts: Dict[str, complex]
+
+
+def circuit(b: Board, parts: Sequence[Lumped], port: Port) -> List[Result]:
+    nodes = list(dict.fromkeys(b.terminals))
+    idx = {t: i for i, t in enumerate(nodes)}
+    gnd = idx[port.minus]
+    keep = [i for i in range(len(nodes)) if i != gnd]
+    col = {n: k for k, n in enumerate(keep)}
+    N, E, K = len(b.ports), len(parts), len(keep)
+    out = []
+    for f in b.freqs:
+        n = K + N + E
+        A = np.zeros((n, n), complex)
+        rhs = np.zeros(n, complex)
+        # KCL rows 0..K-1: currents leaving each node = injected
+        for k, t in enumerate(b.ports):
+            a, r = idx[t], idx[b.refs[b.net_of[t]]]
+            if a in col:
+                A[col[a], K + k] += 1
+            if r in col:
+                A[col[r], K + k] -= 1
+        for e, p in enumerate(parts):
+            a, c = idx[p.a], idx[p.b]
+            if a in col:
+                A[col[a], K + N + e] += 1
+            if c in col:
+                A[col[c], K + N + e] -= 1
+        rhs[col[idx[port.plus]]] = 1.0
+        # board rows: φ_k - φ_ref - Σ Z i = 0
+        for k, t in enumerate(b.ports):
+            row = K + k
+            a, r = idx[t], idx[b.refs[b.net_of[t]]]
+            if a in col:
+                A[row, col[a]] += 1
+            if r in col:
+                A[row, col[r]] -= 1
+            A[row, K:K + N] -= b.Z[f][k]
+        # part rows: φ_a - φ_b - Z_e i_e = 0
+        for e, p in enumerate(parts):
+            row = K + N + e
+            a, c = idx[p.a], idx[p.b]
+            if a in col:
+                A[row, col[a]] += 1
+            if c in col:
+                A[row, col[c]] -= 1
+            A[row, K + N + e] -= p.z(f)
+        x = np.linalg.solve(A, rhs)
+        out.append(Result(f, complex(x[col[idx[port.plus]]]), x[K:K + N],
+                          {p.name: complex(x[K + N + e]) for e, p in enumerate(parts)}))
+    return out
+
+
+def current_density(b: Board, r: Result) -> np.ndarray:
+    """|J| per voxel (A/mm², complex vector summed then magnitude) for a circuit result."""
+    Jv = np.tensordot(r.i_ports, b.J[r.f], axes=(0, 0))       # (n_vox, 3)
+    return np.sqrt((np.abs(Jv) ** 2).sum(axis=1))
