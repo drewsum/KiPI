@@ -2,9 +2,8 @@
 and the colors of solder masks and silkscreens.
 
 Colors are keyed like a KiCad color theme's ``board.copper`` (``f``, ``in1`` .. ``in30``,
-``b``; ``in31`` on for boards from other tools, #272), so a KiCad theme can replace any of
-them; boards from any source use the same keys, by their :mod:`~kipi.core.model.layers`
-ids.
+``b``), so a KiCad theme can replace any of them; boards from any source use the same
+keys, by their :mod:`~kipi.core.model.layers` ids.
 """
 
 from __future__ import annotations
@@ -28,16 +27,6 @@ _REPEAT = [(167, 165, 198), (40, 204, 217), (232, 178, 167), (242, 237, 161),
 DEFAULT_COPPER.update({f"in{i}": _REPEAT[(i - 13) % 7] for i in range(13, 31)})
 
 
-def default_rgb(key: str) -> RGB:
-    """The default color of a copper key. Past ``in30`` (boards from other tools, #272),
-    which no KiCad theme has, KiCad's repeat goes on."""
-    if key in DEFAULT_COPPER:
-        return DEFAULT_COPPER[key]
-    if key.startswith("in") and key[2:].isdigit() and int(key[2:]) >= 13:
-        return _REPEAT[(int(key[2:]) - 13) % 7]
-    return (184, 115, 51)
-
-
 def layer_key(layer_id: int, index: int, n_layers: int) -> str:
     """The color key of a copper layer: ``f``, ``b`` or ``in<n>``.
 
@@ -47,9 +36,8 @@ def layer_key(layer_id: int, index: int, n_layers: int) -> str:
         return "f"
     if index == n_layers - 1:
         return "b"
-    n = layers.inner_number(layer_id)
-    if n is not None:
-        return f"in{n}"
+    if layers.is_inner(layer_id):
+        return f"in{layer_id - layers.F_CU}"
     return f"in{index}"
 
 

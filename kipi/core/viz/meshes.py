@@ -22,7 +22,7 @@ from shapely.geometry.base import BaseGeometry
 from kipi.core.geometry.copper import drill_holes, iter_polygons, poly_to_shapely
 from kipi.core.model.board import BoardSnapshot, CopperLayer
 from kipi.core.sorting import edge_keys, single_mask
-from kipi.core.viz.layer_colors import DEFAULT_COPPER, coating_rgb, default_rgb, layer_key
+from kipi.core.viz.layer_colors import DEFAULT_COPPER, coating_rgb, layer_key
 
 # Copper layer colors, keyed like a KiCad color theme ("f", "in1".., "b"): KiCad's default
 # theme until :func:`set_layer_colors` gives the PCB editor's.
@@ -36,8 +36,7 @@ def set_layer_colors(colors: Dict[str, Tuple[int, int, int]]):
 
 
 def layer_color(layer: CopperLayer, n_layers: int) -> Tuple[float, float, float]:
-    key = layer_key(layer.id, layer.index, n_layers)
-    rgb = _layer_colors.get(key) or default_rgb(key)
+    rgb = _layer_colors.get(layer_key(layer.id, layer.index, n_layers), (184, 115, 51))
     return tuple(v / 255.0 for v in rgb)
 
 

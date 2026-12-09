@@ -173,31 +173,6 @@ def test_metric_units_and_copper_weight(tmp_path):
     assert (t.start, t.end, t.width_mm) == ((10.0, 10.0), (20.0, 10.0), 0.5)
 
 
-def test_more_than_32_copper_layers(tmp_path):
-    """#272: a 34-layer board opens; its 31st and 32nd inner layers keep their place."""
-    from kipi.core.model import snapshot_io
-    from kipi.core.model.layers import inner_cu
-    stack = ["  (SIGNAL T=0.0014 L=\"L1\")"]
-    for i in range(2, 35):
-        stack += ["  (DIELECTRIC T=0.004 C=4.2 L=\"D%d\")" % i,
-                  "  (SIGNAL T=0.0007 L=\"L%d\")" % i]
-    f = tmp_path / "deep.hyp"
-    f.write_text("{VERSION=2.14}\n{UNITS=ENGLISH LENGTH}\n{STACKUP\n" + "\n".join(stack)
-                 + "\n}\n{NET=\"A\"\n  (SEG X1=0.1 Y1=-0.1 X2=0.2 Y2=-0.1 W=0.01 L=\"L33\")\n}\n",
-                 encoding="utf-8")
-    s = read_board(f)
-    cu = s.stackup.copper
-    assert len(cu) == 34 and [c.name for c in cu] == [f"L{i}" for i in range(1, 35)]
-    ids = [c.id for c in cu]
-    assert ids[0] == F_CU and ids[-1] == B_CU and len(set(ids)) == 34
-    assert ids[31] == inner_cu(31) and ids[32] == inner_cu(32)
-    assert [c.z_mid_mm for c in cu] == sorted((c.z_mid_mm for c in cu), reverse=True)
-    assert s.tracks[0].layer == inner_cu(32)
-    back = snapshot_io.load(snapshot_io.save(s, tmp_path / "deep.json"))
-    assert [c.id for c in back.stackup.copper] == ids
-    assert back.tracks[0].layer == inner_cu(32)
-
-
 def test_english_copper_weight(tmp_path):
     f = tmp_path / "oz.hyp"
     f.write_text('{UNITS=ENGLISH WEIGHT}\n{STACKUP\n  (SIGNAL T=1 L="A")\n'
