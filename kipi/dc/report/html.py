@@ -64,11 +64,18 @@ class _Html(str):
     """A table header already written as HTML."""
 
 
-def _table(headers: List[str], rows: List[List[str]], cls: str = "") -> str:
+def _table(headers: List[str], rows: List[List[str]], cls: str = "",
+           foot: Optional[List[List[str]]] = None) -> str:
     head = "".join(f"<th title='Click to sort'>{h if isinstance(h, _Html) else _e(h)}</th>"
                    for h in headers)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
-    return f'<table class="{cls}"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+    def tr(r):
+        return "<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>"
+
+    body = "".join(tr(r) for r in rows)
+    tail = f"<tfoot>{''.join(tr(r) for r in foot)}</tfoot>" if foot else ""
+    return (f'<table class="{cls}"><thead><tr>{head}</tr></thead><tbody>{body}</tbody>'
+            f'{tail}</table>')
 
 
 def _verdict(passed: Optional[bool], text: str = "") -> str:
@@ -383,6 +390,8 @@ table { border-collapse: separate; border-spacing: 0; margin: 8px 0 18px; font-s
 th, td { padding: 7px 12px; text-align: right; border-bottom: 1px solid var(--line); }
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover td { background: var(--accent-soft); }
+tfoot td { border-top: 1px solid var(--line); border-bottom: none; }
+tfoot tr:first-child td { border-top-width: 2px; font-weight: 600; }
 th { background: var(--head); color: var(--th); font-weight: 600; white-space: nowrap; }
 td:first-child, th:first-child { text-align: left; }
 .pass, .fail, .unjudged { display: inline-block; padding: 1px 9px; border-radius: 999px;
@@ -1026,11 +1035,20 @@ def write_report(path, tree, scenes: Dict[str, object], snap: BoardSnapshot, set
     losses = loss_rows(tree, snap)
     layers = [c.name for c in snap.stackup.copper if any(c.name in r.by_layer for r in losses)]
     tables.append("<h2 id='losses'>Losses</h2>")
+    total = ["Total",
+             *[_num(sum(r.by_layer.get(n, 0) for r in losses) * 1e3, ".3f") for n in layers],
+             _num(sum(r.vias for r in losses) * 1e3, ".3f"),
+             _num(sum(r.links for r in losses) * 1e3, ".3f"),
+             _num(sum(r.total for r in losses) * 1e3, ".3f")]
+    blank = [""] * (len(layers) + 2)
+    conversion = [[_e(f"VRM {v.name} (conversion)"), *blank, _num(v.p_loss * 1e3, ".3f")]
+                  for v in tree.vrms if v.p_loss is not None]
     tables.append(_table(["Group", *[f"{n} (mW)" for n in layers], "Vias (mW)",
                          "DC parts (mW)", "Total (mW)"],
                         [[_e(r.group), *[_num(r.by_layer.get(n, 0) * 1e3, ".3f") for n in layers],
                           _num(r.vias * 1e3, ".3f"), _num(r.links * 1e3, ".3f"),
-                          _num(r.total * 1e3, ".3f")] for r in losses]))
+                          _num(r.total * 1e3, ".3f")] for r in losses],
+                        foot=[total, *conversion] if losses else None))
     vr = via_rows(tree, snap, setup.via_current_limit_a)[:25]
     tables.append("<h2 id='vias'>Highest via currents</h2>")
     tables.append(_table(["Group", "Via / pad", "x (mm)", "y (mm)", "Drill (mm)", "I (mA)",

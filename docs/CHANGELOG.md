@@ -17,6 +17,9 @@ milestones rather than versions that were ever set.
   list a board's pins, embed a SPICE model and check a setup against the board.
 
 ### Fixed
+- **The HTML report's Losses table ends with the board's totals** Previously the Losses
+  were split only by net group, with no per-layer and system totals. A new row was added
+  to show the totals on each copper layer, in vias, in DC parts, and in all (#271).
 - **Stackup table columns fit their values and can be resized.** Certain thickness
   values and their units were cut off, because the columns were sized to their headers
   and not to the spin boxes in them. Columns now open wide enough for their values,

@@ -125,3 +125,40 @@ def test_each_group_has_layer_tickboxes(tmp_path):
         for lid in scene.layers:      # its voltage and current-density maps
             assert text.count(f"<figure data-plot='plot{gi}' data-layer='{names[lid]}'>") == 2
     assert "Plotly.restyle" in text              # the tickboxes' script is in the page
+
+
+def test_losses_table_ends_with_board_totals(tmp_path):
+    """The Losses table ends with the board's loss on each layer, in vias, in DC parts and
+    in all, then each VRM's conversion loss, in a footer that sorting leaves at the
+    bottom, as the plugin's table does (#271)."""
+    import re
+
+    from kipi.dc.pi.report import loss_rows
+
+    snap = board()
+    s = setup("ldo", iq=0.01, ground=True)
+    tree = solve_tree(snap, s)
+    scenes = {n: build_result_scene(snap, g.result) for n, g in tree.groups.items()}
+    text = write_report(tmp_path / "r.html", tree, scenes, snap, s).read_text(encoding="utf-8")
+
+    table = text[text.index("<h2 id='losses'>"):]
+    table = table[:table.index("</table>")]
+    assert "<tfoot>" in table and table.index("</tbody>") < table.index("<tfoot>")
+    foot = [re.findall(r"<td>(.*?)</td>", r)
+            for r in re.findall(r"<tr>(.*?)</tr>", table[table.index("<tfoot>"):])]
+
+    rows = loss_rows(tree, snap)
+    layers = [c.name for c in snap.stackup.copper if any(c.name in r.by_layer for r in rows)]
+    assert len(rows) > 1                    # a total over more than one group
+    expect = ["Total",
+              *[format(sum(r.by_layer.get(n, 0) for r in rows) * 1e3, ".3f") for n in layers],
+              format(sum(r.vias for r in rows) * 1e3, ".3f"),
+              format(sum(r.links for r in rows) * 1e3, ".3f"),
+              format(sum(r.total for r in rows) * 1e3, ".3f")]
+    assert foot[0] == expect
+
+    vrms = [v for v in tree.vrms if v.p_loss is not None]
+    assert vrms                             # the LDO's conversion loss is listed
+    assert [r[0] for r in foot[1:]] == [f"VRM {v.name} (conversion)" for v in vrms]
+    assert [r[-1] for r in foot[1:]] == [format(v.p_loss * 1e3, ".3f") for v in vrms]
+    assert all(len(r) == len(expect) for r in foot)
