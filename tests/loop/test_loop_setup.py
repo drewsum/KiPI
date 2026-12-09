@@ -122,3 +122,23 @@ def test_board_z_between_solves():
     assert z.real == pytest.approx(0.002)
     assert z.imag / (2 * math.pi * 1e6) == pytest.approx(3e-9)
     assert pp.board_z(b, 1e9)[0, 0].imag / (2 * math.pi * 1e9) == pytest.approx(2e-9)
+
+
+def test_workers_start_in_kicads_pythonw_venv(monkeypatch, tmp_path):
+    # KiCad's plugin venv sits on pythonw.exe, and KiPI.exe reports a base KiPI.exe that
+    # does not exist: the workers get KiCad's pythonw.exe and leave the faulthandler alone.
+    (tmp_path / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(pp.os, "name", "nt")
+    monkeypatch.setattr(pp.sys, "executable", str(tmp_path / "venv" / "KiPI.exe"))
+    monkeypatch.setattr(pp.sys, "_base_executable", str(tmp_path / "KiPI.exe"), raising=False)
+    monkeypatch.delenv("PYTHONFAULTHANDLER", raising=False)
+    pp._quiet_workers()
+    assert pp.sys._base_executable == str(tmp_path / "pythonw.exe")
+    assert pp.os.environ["PYTHONFAULTHANDLER"] == ""
+
+
+def test_workers_left_alone_outside_a_venv(monkeypatch):
+    monkeypatch.setattr(pp.sys, "_base_executable", pp.sys.executable, raising=False)
+    monkeypatch.delenv("PYTHONFAULTHANDLER", raising=False)
+    pp._quiet_workers()
+    assert "PYTHONFAULTHANDLER" not in pp.os.environ

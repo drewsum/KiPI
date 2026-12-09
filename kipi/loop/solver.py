@@ -30,6 +30,11 @@ from kipi.loop.result import LoopResult
 # The cells stay below the smallest gap between the loop's nets (by this factor), down to
 # MIN_CELL_MM: a gap with no voxel centre in it would short the nets either side.
 CELL_PER_GAP = 0.9
+# Cells across the loop's narrowest trace: fewer break a diagonal one up, and one cell
+# rounds its width (and so its resistance) to the grid.
+CELLS_PER_TRACE = 2
+# The bar model's coarsest cells, away from the loop's copper.
+H_MAX_MM = 2.0
 MIN_CELL_MM = 0.05
 
 
@@ -41,9 +46,9 @@ def validate_loop(setup) -> List[str]:
     """What stops a solve, as lines for the panel (empty: it can run)."""
     s = setup.loop
     errors = []
-    if not available():
-        errors.append(f"PyPEEC is not installed: Loop impedance needs it ({INSTALL_HINT}, "
-                      "or tick it in KiPI's setup)")
+    if s.engine == "pypeec" and not available():
+        errors.append(f"PyPEEC is not installed: its voxel model needs it ({INSTALL_HINT}, "
+                      "or tick it in KiPI's setup), or take the bar model")
     if not s.probes:
         errors.append("Add a probe: the pads the loop's impedance is looked into from")
     for p in s.probes:
@@ -131,10 +136,11 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
                                 f"{p.label}; give both the same pins, or pins apart")
         return t, pads
 
-    probes, loop_pads = [], []
+    probes, loop_pads, groups = [], [], []
     for pr in s.probes:
         a, pa = term(pr.plus, f"Probe {pr.name}")
         b, pb = term(pr.minus, f"Probe {pr.name}")
+        groups += [pa, pb]
         probes.append(pp.Port(a, b))
         loop_pads += pa + pb
     parts: List[pp.Lumped] = []
@@ -144,6 +150,7 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
             continue
         a, pa = term(k.link.side_a, f"Loop part {k.name}")
         b, pb = term(k.link.side_b, f"Loop part {k.name}")
+        groups += [pa, pb]
         loop_pads += pa + pb
         part_refs |= {k.link.side_a.ref, k.link.side_b.ref}
         if k.state == "on" and k.link.is_multi:
@@ -176,6 +183,7 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
                     continue
                 a, pa = term(PinRef(ref, cap_nets[0]), f"Capacitor {ref}")
                 b, pb = term(PinRef(ref, cap_nets[1]), f"Capacitor {ref}")
+                groups += [pa, pb]
                 loop_pads += pa + pb
                 if s.cap_capacitance:
                     parts.append(pp.Lumped(ref, a, b,
@@ -204,12 +212,46 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
     m_ = s.margin_mm
     crop = (bounds[:, 0].min() - m_, bounds[:, 1].min() - m_,
             bounds[:, 2].max() + m_, bounds[:, 3].max() + m_)
+    grown = pp.loop_crop(snap, nets, layers, crop, groups)
+    if grown != crop:
+        notes.append(f"The copper joining the loop's pads runs beyond {m_:g} mm from them: "
+                     f"the modelled area grows to {grown[2] - grown[0]:.1f} x "
+                     f"{grown[3] - grown[1]:.1f} mm to take it in")
+        crop = grown
     cell = s.cell_mm
-    gap = pp.min_clearance(snap, nets, layers, crop)
+    bars = s.engine != "pypeec"
+    if bars:
+        # Return currents crowd within about one dielectric thickness of the trace above:
+        # the finest cells no bigger than the thinnest gap between modelled layers.
+        zs = sorted((lay[l].z_bottom_mm, lay[l].z_top_mm) for l in layers)
+        gaps = [b0 - t0 for (_b, t0), (b0, _t) in zip(zs, zs[1:])]
+        if gaps and min(gaps) < cell:
+            new = max(min(gaps), MIN_CELL_MM)
+            notes.append(f"The modelled layers are {min(gaps):.3g} mm apart: finest cells of "
+                         f"{new:.3g} mm instead of {cell:g} mm, to resolve the return current "
+                         "under the loop")
+            cell = new
+    width = pp.min_trace_width(snap, nets, layers, crop)
+    if width is not None and width / CELLS_PER_TRACE < cell:
+        new = max(width / CELLS_PER_TRACE, MIN_CELL_MM)
+        notes.append(f"The loop's narrowest trace is {width:.3g} mm wide: cells of "
+                     f"{new:.3g} mm instead of {cell:g} mm, so the voxels do not break it up "
+                     "(a diagonal trace one cell wide is joined only at the cells' corners) "
+                     "and keep its width")
+        cell = new
+    others = pp.nets_in(snap, layers, crop, nets) if s.others else []
+    if others:
+        shown = ", ".join(others[:6]) + (f" and {len(others) - 6} more" if len(others) > 6
+                                         else "")
+        notes.append(f"Other nets' copper in the modelled area is in too, for the eddy "
+                     f"currents the loop induces in it: {shown}")
+    gap = None if bars else pp.min_clearance(snap, nets, layers, crop, others)
     if gap is not None and gap * CELL_PER_GAP < cell:
         new = max(gap * CELL_PER_GAP, MIN_CELL_MM)
-        notes.append(f"The loop's nets come within {gap:.3g} mm of each other: cells of "
-                     f"{new:.3g} mm instead of {cell:g} mm, so the voxels do not short them")
+        notes.append(f"The loop's nets come within {gap:.3g} mm of each other"
+                     + (" or of other copper" if others else "")
+                     + f": cells of {new:.3g} mm instead of {cell:g} mm, so the voxels do "
+                       "not short them")
         cell = new
     t_cu = min(lay[l].thickness_mm for l in layers)
     dz = t_cu / 2 if cell <= 0.15 else t_cu
@@ -225,8 +267,14 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
     progress.check_cancel()
     progress.stage("Loop impedance: PEEC solve of the copper")
     progress.expect(10.0 + 2.0 * len(solved) * len(terminals))
-    b = pp.extract(snap, nets, layers, crop, terminals, solved, dxy=cell, dz=dz,
-                   n_jobs=_jobs(), log=progress.info)
+    if bars:
+        from kipi.loop.bars import solve as bs
+        h_max = min(H_MAX_MM, max(0.5, 16 * cell))
+        b = bs.extract(snap, nets, others, layers, crop, terminals, solved, cell, h_max,
+                       slices=max(1, int(s.slices)), log=progress.info, progress=progress)
+    else:
+        b = pp.extract(snap, nets + others, layers, crop, terminals, solved, dxy=cell,
+                       dz=dz, n_jobs=_jobs(), log=progress.info, floating=s.others)
     progress.check_cancel()
     if b.stats.get("dropped_pieces"):
         notes.append(f"{b.stats['dropped_pieces']} piece(s) of copper that no terminal reaches "
@@ -243,10 +291,13 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
         if abs(z[-1, j, j]) > 0.1 / pp.G_MIN:
             notes.append(f"Probe {n} sees an open loop: no part or copper joins its + and − "
                          "pads")
-    maps = lf.maps(b, at_solved, names, {c.id: c.z_top_mm for c in snap.stackup.copper})
+    maps = lf.maps(b, at_solved, names,
+                   {c.id: (c.z_bottom_mm, c.z_top_mm) for c in snap.stackup.copper})
     result = LoopResult(names, np.array(sweep), z, solved, currents, maps, notes,
                         [lay[l].name for l in layers], nets, cell, int(b.stats["voxels"]),
-                        time.perf_counter() - t_start)
+                        time.perf_counter() - t_start,
+                        engine=b.stats.get("engine", "pypeec"),
+                        bars=int(b.stats.get("bars", 0)))
     for line in result.summary_lines():
         progress.info(line)
     return result

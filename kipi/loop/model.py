@@ -76,6 +76,22 @@ class LoopSetup:
     cell_mm: float = 0.25
     margin_mm: float = 3.0
     layers: List[str] = field(default_factory=list)
+    # The copper of every other net in that region too (a ground pour round the loop, a
+    # neighbouring trace): the eddy currents the loop induces in it lower its inductance
+    # and raise its resistance as the frequency goes up. False: the loop's nets only.
+    others: bool = True
+    # The copper model: "bars" (FastHenry's: an adaptive quadtree of each layer's copper
+    # as bars, no cells between the layers, so a thin core costs nothing) or "pypeec"
+    # (PyPEEC's voxels, optional: a uniform grid through the board's thickness too).
+    # With bars, cell_mm is the finest cell (along the loop's copper edges, and under
+    # and over them on the other layers), and ``slices`` splits every bar through the
+    # copper's thickness so the current can crowd to one face: the skin effect (and
+    # proximity) through the thickness, shown as "Skin effect" in the panel. 1 is off
+    # (uniform through the thickness; crowding across the width and eddy currents in
+    # other copper stay), 3 gives each face a thin skin, where a trace's and the plane
+    # under it's currents run at high frequency.
+    engine: str = "bars"
+    slices: int = 3
     # The capacitors with a model on two of the loop's nets, within cap_radius_mm of the
     # parts' and probes' pads, are in the loop.
     caps: bool = True

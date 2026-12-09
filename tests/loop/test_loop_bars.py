@@ -1,0 +1,182 @@
+"""The bar engine (FastHenry-style PEEC): its inductance formulas, its adaptive mesh and
+its solves, against closed forms and against each other."""
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples" / "validation"))
+import make_boards as mb  # noqa: E402
+from kipi.loop import peec as pp  # noqa: E402
+from kipi.loop.bars import inductance as ind  # noqa: E402
+from kipi.loop.bars import mesh as bm  # noqa: E402
+from kipi.loop.bars import solve as bs  # noqa: E402
+
+MM = 1e-3
+
+
+def _brute(a, b, n=8):
+    """Mutual inductance of two parallel bars by Gauss points across both sections."""
+    g, wts = np.polynomial.legendre.leggauss(n)
+    u, wts = (g + 1) / 2, wts / 2
+    total = 0.0
+    for yi, wy in zip(u, wts):
+        for zi, wz in zip(u, wts):
+            fa = a.copy()
+            fa[1] += yi * a[4]
+            fa[2] += zi * a[5]
+            fa[4] = fa[5] = 0
+            for yj, wy2 in zip(u, wts):
+                for zj, wz2 in zip(u, wts):
+                    fb = b.copy()
+                    fb[1] += yj * b[4]
+                    fb[2] += zj * b[5]
+                    fb[4] = fb[5] = 0
+                    total += wy * wz * wy2 * wz2 * ind.filament(fa, fb)
+    return total
+
+
+@pytest.mark.parametrize("a, b", [
+    ([0, -0.1, 0, 0.1, 0.1, 0.035], [0, 0, 0, 0.2, 0.2, 0.035]),          # side by side
+    ([0.05, -0.1, 0, 0.1, 0.1, 0.035], [0, 0, 0, 0.2, 0.2, 0.035]),       # offset
+    ([0, 0, 0.235, 0.1, 0.1, 0.035], [0, 0, 0, 0.2, 0.2, 0.035]),         # stacked
+    ([0, 0.5, 0, 0.1, 0.1, 0.035], [0, 0, 0, 0.2, 0.2, 0.035]),           # apart
+])
+def test_bar_mutuals_match_quadrature(a, b):
+    a, b = np.array(a) * MM, np.array(b) * MM
+    ref = _brute(a, b)
+    assert ind.exact(a, b) == pytest.approx(ref, rel=1e-4)
+    assert float(np.ravel(ind.mutual(a, b))[0]) == pytest.approx(ref, rel=1e-3)
+
+
+def test_long_bar_self_inductance_is_grovers():
+    l_, w, t = 0.1, 2e-3, 35e-6
+    bar = np.array([0, 0, 0, l_, w, t])
+    grover = 2e-7 * l_ * (math.log(2 * l_ / (w + t)) + 0.5 + 0.2235 * (w + t) / l_)
+    assert ind.exact(bar, bar) == pytest.approx(grover, rel=2e-3)
+
+
+def test_matrix_is_symmetric_and_positive_definite():
+    rng = np.random.default_rng(1)
+    n = 400
+    c = rng.uniform(0, 3e-3, (n, 3))
+    c[:, 2] = rng.choice([0, 1e-4, 2e-4], n)
+    bars = np.column_stack([c, rng.uniform(5e-5, 3e-4, n), rng.uniform(5e-5, 3e-4, n),
+                            np.full(n, 35e-6)])
+    for axis in (0, 1):
+        L = ind.matrix(bars, axis)
+        assert np.allclose(L, L.T)
+        Lp = ind.matrix(bars, axis, shift=1e-5)
+        assert Lp[3, 7] == pytest.approx(float(np.ravel(ind.mutual(
+            ind.along_x(bars[3:4], axis), ind.along_x(bars[7:8] + [0, 0, 1e-5, 0, 0, 0],
+                                                      axis)))[0]))
+    # bars may overlap at random; the overlapping-free mesh case is what must be PD
+    m = _strip_mesh(4.0, 0.25, 0.25)
+    for axis in (0, 1):
+        L = ind.matrix(m.bars[m.axis == axis], axis)
+        assert np.linalg.eigvalsh(L)[0] > 0
+
+
+def _plate(rotated: bool):
+    L, W = 10.0, 2.0
+
+    def bx(x0, y0, x1, y1):
+        return box(y0, x0, y1, x1) if rotated else box(x0, y0, x1, y1)
+    b = mb.Board("plate", mb.stackup())
+    b.zone("GND", mb.F, bx(0, 0, L, W))
+    b.pad("P", "1", "GND", bx(0, 0, 0.5, W), layers=(mb.F,))
+    b.pad("P", "2", "GND", bx(L - 0.5, 0, L, W), layers=(mb.F,))
+    crop = (-0.5, -0.5, (W if rotated else L) + 0.5, (L if rotated else W) + 0.5)
+    return b.snapshot(), crop
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_plate_is_one_bar(rotated):
+    """A plate between pads across its ends: the bar formula's partial inductance and
+    the foil's resistance, either way round the board (pads cost the cells they cover)."""
+    snap, crop = _plate(rotated)
+    port = pp.Port(pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",)))
+    b = bs.extract(snap, ["GND"], [], [mb.F], crop, [port.plus, port.minus], [1e3], 0.25,
+                   0.25, refs={"GND": port.minus})
+    z = pp.circuit(b, [], [port])[0].z[0, 0]
+    t = snap.stackup.copper[0].thickness_mm * MM
+    run = 9.25 * MM                      # between the pads' innermost cell centres
+    bar = np.array([0, 0, 0, run, 2 * MM, t])
+    assert z.imag / (2 * math.pi * 1e3) == pytest.approx(ind.exact(bar, bar), rel=0.02)
+    assert z.real == pytest.approx(pp.RHO_CU * run / (2 * MM * t), rel=0.03)
+
+
+def _strip(length, w=2.0, h=0.2, pw=2.5):
+    b = mb.Board("strip", mb.stackup(diel=(h, 1.0, 0.2)))
+    b.zone("GND", mb.F, box(0, -w / 2, length, w / 2))
+    b.zone("GND", mb.IN1, box(-0.5, -pw, length + 0.5, pw))
+    b.pad("P", "1", "GND", box(0, -w / 2, 0.4, w / 2), layers=(mb.F,))
+    b.pad("P", "2", "GND", box(0, -w / 2, 0.4, w / 2), layers=(mb.IN1,))
+    b.via("GND", length - 0.2, 0.0, 0.3, 0.6, layers=(mb.F, mb.IN1))
+    return b.snapshot(), [mb.F, mb.IN1], (-0.6, -pw - 0.1, length + 0.6, pw + 0.1)
+
+
+def _strip_mesh(length, h_fine, h_max, slices=1):
+    snap, layers, crop = _strip(length)
+    t = [pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",))]
+    return bm.build(snap, ["GND"], [], layers, crop, t, h_fine, h_max, slices=slices)
+
+
+def _per_mm(h_fine, h_max, slices=1, lengths=(4.0, 8.0), f=1e8):
+    out = {}
+    for length in lengths:
+        snap, layers, crop = _strip(length)
+        port = pp.Port(pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",)))
+        b = bs.extract(snap, ["GND"], [], layers, crop, [port.plus, port.minus], [f],
+                       h_fine, h_max, refs={"GND": port.minus}, slices=slices)
+        out[length] = pp.circuit(b, [], [port])[0].z[0, 0]
+    per = (out[lengths[1]] - out[lengths[0]]) / (lengths[1] - lengths[0])
+    return per.imag / (2 * math.pi * f) * 1e9, per.real * 1e3
+
+
+def test_a_graded_mesh_agrees_with_a_uniform_one():
+    """Fine cells along the strip's edges and coarse ones elsewhere give the uniform
+    grid's microstrip: the jogs at the 2:1 steps keep every loop closed (without them
+    the graded mesh came out 20 % low)."""
+    l_uni, r_uni = _per_mm(0.2, 0.2)
+    l_grd, r_grd = _per_mm(0.2, 0.8)
+    assert l_grd == pytest.approx(l_uni, rel=0.01)
+    assert r_grd == pytest.approx(r_uni, rel=0.03)
+
+
+def test_slices_crowd_the_current_to_the_facing_faces():
+    """Through the thickness the loop's current moves to the faces of the strip and the
+    plane that face each other: less inductance, more resistance at 100 MHz; and the
+    far couplings' expansion in the slices' heights agrees with coupling every pair
+    slice by slice."""
+    l1, r1 = _per_mm(0.25, 0.25)
+    l3, r3 = _per_mm(0.25, 0.25, slices=3)
+    assert l3 < l1 * 0.995 and r3 > r1 * 1.5
+    saved = bs.SLICE_NEAR_MM
+    try:
+        bs.SLICE_NEAR_MM = 50.0
+        l3x, r3x = _per_mm(0.25, 0.25, slices=3)
+    finally:
+        bs.SLICE_NEAR_MM = saved
+    assert l3 == pytest.approx(l3x, rel=2e-3)
+    assert r3 == pytest.approx(r3x, rel=0.02)
+
+
+def test_a_track_on_half_a_cell_keeps_its_width():
+    """Bars along the copper's edge take its true width: a 0.3 mm track on 0.2 mm cells
+    has its foil's resistance, wherever the grid falls."""
+    for y0 in (0.0, 0.05, 0.1):
+        b = mb.Board("track", mb.stackup())
+        b.zone("N", mb.F, box(0, y0, 10, y0 + 0.3))
+        b.pad("P", "1", "N", box(0, y0, 0.5, y0 + 0.3), layers=(mb.F,))
+        b.pad("P", "2", "N", box(9.5, y0, 10, y0 + 0.3), layers=(mb.F,))
+        port = pp.Port(pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",)))
+        out = bs.extract(b.snapshot(), ["N"], [], [mb.F], (-0.5, -0.5, 10.5, 1.0),
+                         [port.plus, port.minus], [1e3], 0.2, 0.2, refs={"N": port.minus})
+        z = pp.circuit(out, [], [port])[0].z[0, 0]
+        r_dc = pp.RHO_CU * 9.2e-3 / (0.3e-3 * 35e-6)
+        assert z.real == pytest.approx(r_dc, rel=0.08), y0

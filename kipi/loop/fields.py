@@ -26,8 +26,8 @@ class JMap:
     d: float
     nx: int
     ny: int
-    z_mm: float                     # where it is drawn: over the top modelled copper, so a
-                                    # buried layer's map is not hidden under the copper above
+    z_mm: float                     # where it is drawn: just outside the layer's copper, on
+                                    # the face towards its side of the board (B.Cu below it)
     magnitude: np.ndarray           # (ny * nx,) A/mm², float32
     vectors: np.ndarray             # (ny * nx, 2) the real part's direction, float32
 
@@ -36,32 +36,61 @@ class JMap:
         return f"{self.probe}|{self.layer}|{self.f_hz:g}"
 
 
+#: How far outside its copper face a layer's map is drawn, mm.
+DRAW_GAP_MM = 0.02
+
+
+def draw_heights(faces: Dict[int, tuple]) -> Dict[int, float]:
+    """Where each layer's map is drawn, from every copper layer's (bottom, top) z in mm:
+    a layer in the board's upper half just over its top face, one in the lower half just
+    under its bottom face, so each map shows on the side of the board its copper faces."""
+    middle = (min(lo for lo, _ in faces.values()) + max(hi for _, hi in faces.values())) / 2
+    return {l: (hi + DRAW_GAP_MM if (lo + hi) / 2 >= middle else lo - DRAW_GAP_MM)
+            for l, (lo, hi) in faces.items()}
+
+
 def maps(b: pp.Board, results: Sequence[pp.Result], probes: Sequence[str],
-         z_top: Dict[int, float]) -> List[JMap]:
+         faces: Dict[int, tuple]) -> List[JMap]:
     """Per probe, modelled layer and solved frequency, |J| on a grid: each cell the
-    strongest voxel through the foil. ``z_top``: each layer's top, mm."""
+    strongest voxel through the foil. ``faces``: every copper layer's (bottom, top) z,
+    mm (see :func:`draw_heights`)."""
     d = b.d[0]
     x0, y0 = b.pts[:, 0].min(), b.pts[:, 1].min()
-    nx = int(round((b.pts[:, 0].max() - x0) / d)) + 1
-    ny = int(round((b.pts[:, 1].max() - y0) / d)) + 1
-    ix = np.round((b.pts[:, 0] - x0) / d).astype(int)
-    iy = np.round((b.pts[:, 1] - y0) / d).astype(int)
-    z_draw = max(z_top[l] for l in b.layer_name) + 0.02
+    # Each point covers k x k grid cells (k from its cell's side: 1 for voxels).
+    k = (np.ones(len(b.pts), int) if b.size is None
+         else np.maximum(1, np.round(b.size / d)).astype(int))
+    src, ix, iy = [], [], []
+    for kk in np.unique(k):
+        sel = np.nonzero(k == kk)[0]
+        off = (np.arange(kk) - (kk - 1) / 2) * d
+        ox, oy = np.meshgrid(off, off)
+        src.append(np.repeat(sel, kk * kk))
+        ix.append((b.pts[sel, 0][:, None] + ox.ravel()[None]).ravel())
+        iy.append((b.pts[sel, 1][:, None] + oy.ravel()[None]).ravel())
+    src = np.concatenate(src)
+    x0 = min(x0, np.concatenate(ix).min())
+    y0 = min(y0, np.concatenate(iy).min())
+    ix = np.round((np.concatenate(ix) - x0) / d).astype(int)
+    iy = np.round((np.concatenate(iy) - y0) / d).astype(int)
+    nx, ny = int(ix.max()) + 1, int(iy.max()) + 1
+    layer_of = b.vox_layer[src]
+    z_draw = draw_heights(faces)
     out = []
     for r in results:
         for j, probe in enumerate(probes):
             Jv = pp.current_density(b, r, j)
             mag = np.sqrt((np.abs(Jv) ** 2).sum(axis=1))
             for l, name in b.layer_name.items():
-                sel = np.where(b.vox_layer == l)[0]
+                sel = np.where(layer_of == l)[0]
                 if not len(sel):
                     continue
                 cell = iy[sel] * nx + ix[sel]
-                order = np.argsort(mag[sel])                 # strongest last: it wins the cell
+                m_sel = mag[src[sel]]
+                order = np.argsort(m_sel)                    # strongest last: it wins the cell
                 g = np.full(nx * ny, np.nan, np.float32)
                 v = np.zeros((nx * ny, 2), np.float32)
-                g[cell[order]] = mag[sel][order]
-                v[cell[order]] = Jv[sel][order][:, :2].real
+                g[cell[order]] = m_sel[order]
+                v[cell[order]] = Jv[src[sel]][order][:, :2].real
                 out.append(JMap(probe, l, name, r.f, float(x0), float(y0), float(d), nx, ny,
-                                float(z_draw), g, v))
+                                float(z_draw[l]), g, v))
     return out

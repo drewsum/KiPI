@@ -280,17 +280,55 @@ class LoopPanel(QWidget, PartSelection):
         w = QWidget()
         f = QFormLayout(w)
         s = self.setup.loop
+        self.cmb_engine = QComboBox()
+        self.cmb_engine.addItem("Bars (FastHenry-style, adaptive)", "bars")
+        self.cmb_engine.addItem("Voxels (PyPEEC)", "pypeec")
+        self.cmb_engine.setCurrentIndex(max(0, self.cmb_engine.findData(s.engine)))
+        self.cmb_skin = QComboBox()
+        self.cmb_skin.addItem("Off: current uniform through the copper", 1)
+        self.cmb_skin.addItem("On: 3 layers through the copper", 3)
+        self.cmb_skin.addItem("On, finer: 5 layers through the copper", 5)
+        self._set_skin(s.slices)
         self.spin_cell = _spin(0.02, 2.0, s.cell_mm, 3, " mm", 0.05)
         self.spin_margin = _spin(0.0, 50.0, s.margin_mm, 1, " mm", 0.5)
         self.lst_layers = QListWidget()
         self.lst_layers.setMaximumHeight(120)
+        self.chk_others = QCheckBox("Other nets' copper too (eddy currents)")
+        self.chk_others.setChecked(s.others)
+        f.addRow("Copper model", self.cmb_engine)
         f.addRow("Cell size", self.spin_cell)
+        f.addRow("Skin effect", self.cmb_skin)
         f.addRow("Copper around the pads", self.spin_margin)
         f.addRow("Layers", self.lst_layers)
-        tip(f, self.spin_cell, "The PEEC voxels' side in the board plane. Smaller is more "
-                               "accurate and slower (0.1 mm: minutes). It is made smaller "
-                               "than the narrowest gap between the loop's nets, which the "
-                               "voxels would otherwise short.")
+        f.addRow(self.chk_others)
+        tip(f, self.chk_others, "Model the copper of every other net in the region as well: "
+                                "a ground pour round the loop or under it, neighbouring "
+                                "traces. The loop induces eddy currents in it, which lower its "
+                                "inductance and raise its resistance as the frequency goes up. "
+                                "More copper is slower to solve. Unticked: the loop's nets "
+                                "only.")
+        tip(f, self.cmb_engine, "Bars: each layer's copper as bars on a grid that is fine "
+                                "along the loop's copper and coarse away from it, on every "
+                                "layer; the board's thickness costs nothing, so a thin core "
+                                "between the outer layers is modelled as it is. Voxels "
+                                "(PyPEEC, installed separately): a uniform grid through "
+                                "the board's thickness too.")
+        tip(f, self.spin_cell, "Bars: the finest cell, along the edges of the loop's copper "
+                               "and over and under them on the other layers; cells grow "
+                               "away from there. Voxels: every voxel's side in the board "
+                               "plane, made smaller than the narrowest gap between the "
+                               "loop's nets. Smaller is more accurate and slower.")
+        tip(f, self.cmb_skin, "Bars only: the current's crowding through the copper's "
+                              "thickness, to the faces where a trace and the plane under it "
+                              "face each other (skin and proximity effect). Each bar is split "
+                              "into thin layers at both faces and a core. The skin depth is "
+                              "66 µm at 1 MHz and 6.6 µm at 100 MHz, so for 35 µm copper it "
+                              "matters from a few MHz up: the resistance rises and, over a "
+                              "thin core, the inductance drops by a few per cent. Off, the "
+                              "current still crowds across the copper's width and into "
+                              "other nets' copper (eddy currents); only its spread through "
+                              "the thickness is taken as uniform. On takes about three "
+                              "times as long.")
         tip(f, self.spin_margin, "The copper modelled: the box round the loop parts', probes' "
                                  "and capacitors' pads, this much bigger on every side")
         tip(f, self.lst_layers, "The copper layers modelled. None ticked: the outer layers the "
@@ -304,17 +342,22 @@ class LoopPanel(QWidget, PartSelection):
         self.btn_pypeec.clicked.connect(self._install_pypeec)
         f.addRow(self.lbl_pypeec)
         f.addRow(self.btn_pypeec)
-        note = QLabel("PEEC (PyPEEC, by T. Guillod) solves the copper as voxels between the "
-                      "pads, quasi-magnetostatic: resistance and inductance, with the "
-                      "couplings between every pair of pads, but no capacitance between "
-                      "conductors. Unlike AC mode's two-face model of one rail against one "
-                      "ground, it takes a loop across any number of nets.")
+        note = QLabel("PEEC solves the copper between the pads quasi-magnetostatically: "
+                      "resistance and inductance, with the couplings between every pair of "
+                      "pads and the eddy currents in the copper around, but no capacitance "
+                      "between conductors. Bars follow FastHenry (Kamon, Tsuk and White, "
+                      "1994); voxels are PyPEEC's (T. Guillod). Unlike AC mode's two-face "
+                      "model of one rail against one ground, it takes a loop across any "
+                      "number of nets.")
         note.setWordWrap(True)
         note.setStyleSheet("color: #999;")
         f.addRow(note)
         self.spin_cell.valueChanged.connect(self._settings_changed)
         self.spin_margin.valueChanged.connect(self._settings_changed)
         self.lst_layers.itemChanged.connect(self._settings_changed)
+        self.chk_others.toggled.connect(self._settings_changed)
+        self.cmb_engine.currentIndexChanged.connect(self._settings_changed)
+        self.cmb_skin.currentIndexChanged.connect(self._settings_changed)
         self._show_pypeec()
         return w
 
@@ -324,7 +367,10 @@ class LoopPanel(QWidget, PartSelection):
                                 f"PyPEEC is not installed. Loop impedance needs it: install "
                                 f"it here, tick it in KiPI's setup, or run {INSTALL_HINT}.")
         self.lbl_pypeec.setStyleSheet("color: #999;" if ok else "color: #ff8080;")
-        self.btn_pypeec.setVisible(not ok)
+        bars = self.setup.loop.engine != "pypeec"
+        self.lbl_pypeec.setVisible(not bars)
+        self.btn_pypeec.setVisible(not ok and not bars)
+        self.cmb_skin.setEnabled(bars)
 
     def _install_pypeec(self):
         import importlib
@@ -363,11 +409,24 @@ class LoopPanel(QWidget, PartSelection):
         s.cap_capacitance = self.chk_whole.isChecked()
         s.cell_mm = self.spin_cell.value()
         s.margin_mm = self.spin_margin.value()
+        s.others = self.chk_others.isChecked()
+        s.engine = self.cmb_engine.currentData() or "bars"
+        s.slices = int(self.cmb_skin.currentData() or 1)
+        self._show_pypeec()
         s.layers = [self.lst_layers.item(i).text() for i in range(self.lst_layers.count())
                     if self.lst_layers.item(i).checkState() == Qt.Checked]
         self.spin_radius.setEnabled(s.caps)
         self.chk_whole.setEnabled(s.caps)
         self._on_changed()
+
+    def _set_skin(self, slices: int):
+        """Show ``slices`` (layers through the copper) in the skin-effect choice; a count
+        the choices lack (from a setup file) is added."""
+        i = self.cmb_skin.findData(int(slices))
+        if i < 0:
+            self.cmb_skin.addItem(f"On: {int(slices)} layers through the copper", int(slices))
+            i = self.cmb_skin.count() - 1
+        self.cmb_skin.setCurrentIndex(i)
 
     def _load_settings(self):
         s = self.setup.loop
@@ -379,12 +438,20 @@ class LoopPanel(QWidget, PartSelection):
             wdg.blockSignals(True)
             wdg.setValue(v)
             wdg.blockSignals(False)
-        for chk, on in ((self.chk_caps, s.caps), (self.chk_whole, s.cap_capacitance)):
+        for chk, on in ((self.chk_caps, s.caps), (self.chk_whole, s.cap_capacitance),
+                        (self.chk_others, s.others)):
             chk.blockSignals(True)
             chk.setChecked(on)
             chk.blockSignals(False)
+        self.cmb_engine.blockSignals(True)
+        self.cmb_engine.setCurrentIndex(max(0, self.cmb_engine.findData(s.engine)))
+        self.cmb_engine.blockSignals(False)
+        self.cmb_skin.blockSignals(True)
+        self._set_skin(s.slices)
+        self.cmb_skin.blockSignals(False)
         self.spin_radius.setEnabled(s.caps)
         self.chk_whole.setEnabled(s.caps)
+        self._show_pypeec()
         self._fill_layers()
 
     # ------------------------------------------------------------------ data

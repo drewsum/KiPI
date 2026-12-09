@@ -120,6 +120,24 @@ def test_buck_current_density(buck):
     assert ov.points.shape == (ov.nx * ov.ny, 3)
     marks = loop_markers(snap, setup, ["VIN", "SW", "GND"])
     assert {m.kind for m in marks} >= {"link", "probe", "cap"}
+    # Both layers at one frequency: each at its own height, the rows of the two maps
+    # apart (two empty rows between them).
+    f = r.solved_freqs[-1]
+    both = [m.key for m in r.maps if m.f_hz == f]
+    ov2 = field_overlay(r, both)
+    zs = sorted({m.z_mm for m in r.maps if m.f_hz == f})
+    assert len(zs) == 2 and sorted(set(ov2.points[:, 2])) == zs
+    assert ov2.ny == 2 * ov.ny + 2
+
+
+def test_bottom_layers_are_drawn_under_the_board():
+    from kipi.loop.fields import DRAW_GAP_MM, draw_heights
+    faces = {0: (1.565, 1.6), 1: (1.465, 1.5), 2: (0.1, 0.135), 31: (0.0, 0.035)}
+    z = draw_heights(faces)
+    assert z[0] == pytest.approx(1.6 + DRAW_GAP_MM)          # F.Cu: over its top
+    assert z[1] == pytest.approx(1.5 + DRAW_GAP_MM)          # In1.Cu: upper half
+    assert z[2] == pytest.approx(0.1 - DRAW_GAP_MM)          # In2.Cu: lower half
+    assert z[31] == pytest.approx(-DRAW_GAP_MM)              # B.Cu: under the board
 
 
 def test_noise_takes_the_hot_loop_from_loop_mode(buck):
@@ -153,3 +171,80 @@ def test_two_probes_give_a_reciprocal_matrix():
     r = solve_loop(snap, setup)
     assert r.z.shape[1:] == (2, 2)
     assert np.allclose(r.z[:, 0, 1], r.z[:, 1, 0], rtol=1e-3, atol=1e-9)
+
+
+def _hairpin_board():
+    """A two-pin through-hole header J2 whose pins are joined by a 0.2 mm hairpin track on
+    In1.Cu: 20 mm down from each pin, 2.5 mm across, with 45° corners."""
+    from kipi.core.model.board import Footprint, Net, Pad, Poly, Track
+    from synthetic import F, IN1, make_board, rect, square
+    snap = make_board()
+    snap.nets = [Net(0, ""), Net(1, "LOOP")]
+    pads = [Pad(f"J2.{n}", "LOOP", "J2", n, (x, 5.0), "pth", (1.0, 1.0),
+                shapes={F: [Poly(square(x, 5.0, 1.7))], IN1: [Poly(square(x, 5.0, 1.7))]})
+            for n, x in (("1", 5.0), ("2", 7.5))]
+    snap.pads = pads
+    snap.footprints = [Footprint("fJ2", "J2", "CONN", (5.0, 5.0), "top", ["J2.1", "J2.2"])]
+    snap.tracks = [Track("LOOP", IN1, 0.2, a, b) for a, b in (
+        ((5.0, 5.0), (5.0, 24.5)), ((5.0, 24.5), (5.5, 25.0)), ((5.5, 25.0), (7.0, 25.0)),
+        ((7.0, 25.0), (7.5, 24.5)), ((7.5, 24.5), (7.5, 5.0)))]
+    snap.vias, snap.zones = [], []
+    snap.outline = [Poly(rect(0, 0, 15, 30))]
+    snap.invalidate_index()
+    return snap
+
+
+def test_a_hairpin_beyond_the_margin_is_taken_in_whole():
+    # The track runs 20 mm from the pads, far beyond the margin: the modelled area grows to
+    # take it in, the cells shrink to two across the 0.2 mm track, and the through-hole
+    # pads' barrels join F.Cu to In1.Cu. A cut-open or broken-up loop fails in PyPEEC.
+    from kipi.dc.pi.model import PISetup
+    snap = _hairpin_board()
+    setup = PISetup()
+    setup.loop.probes = [LoopProbe("hairpin", PinRef("J2", "LOOP", ["1"]),
+                                   PinRef("J2", "LOOP", ["2"]))]
+    setup.loop.layers, setup.loop.margin_mm = ["F.Cu", "In1.Cu"], 2.0
+    setup.loop.f_start_hz, setup.loop.f_stop_hz = 1e5, 1e6
+    r = solve_loop(snap, setup)
+    notes = " ".join(r.notes)
+    assert "grows to" in notes and "narrowest trace is 0.2 mm" in notes
+    assert r.cell_mm == pytest.approx(0.1)
+    # 43 mm of 0.2 mm x 17.5 µm copper; a 20 x 2.5 mm loop of it: about 33 nH by formula
+    r_dc = 1.72e-8 * 43e-3 / (0.2e-3 * 17.5e-6)
+    assert r.r_ohm(0, 1e5) == pytest.approx(r_dc, rel=0.15)
+    assert 25e-9 < r.l_h(0, 1e5) < 40e-9
+
+
+def test_a_net_cut_in_two_by_the_modelled_area_says_so():
+    from synthetic import IN1
+    snap = _hairpin_board()
+    t1, t2 = pp.Terminal("J2", ("1",), "LOOP"), pp.Terminal("J2", ("2",), "LOOP")
+    with pytest.raises(pp.SplitCopper, match="does not join"):
+        pp.extract(snap, ["LOOP"], [IN1], (3.0, 3.0, 10.0, 10.0), [t1, t2], [1e5], dxy=0.1)
+
+
+def test_a_plane_over_the_loop_carries_eddy_currents():
+    # A ground plane on F.Cu, 0.2 mm over a hairpin on In1.Cu, with no terminal on it: its
+    # eddy currents lower the loop's inductance as the frequency goes up, and raise its
+    # resistance. Without other nets' copper, the plane is not there.
+    from kipi.core.model.board import Net, Poly, Zone
+    from kipi.dc.pi.model import PISetup
+    from synthetic import F, rect
+    snap = _hairpin_board()
+    snap.nets.append(Net(2, "GND"))
+    snap.zones = [Zone("zg", "GND", "", 0, filled={F: [Poly(rect(2, 8, 10.5, 27))]})]
+    snap.invalidate_index()
+    setup = PISetup()
+    setup.loop.probes = [LoopProbe("hairpin", PinRef("J2", "LOOP", ["1"]),
+                                   PinRef("J2", "LOOP", ["2"]))]
+    setup.loop.layers, setup.loop.margin_mm = ["F.Cu", "In1.Cu"], 1.0
+    setup.loop.f_start_hz, setup.loop.f_stop_hz = 1e4, 1e7
+    with_plane = solve_loop(snap, setup)
+    setup.loop.others = False
+    without = solve_loop(snap, setup)
+    assert "GND" in " ".join(with_plane.notes)
+    lo, hi = 1e4, 1e7
+    assert without.l_h(0, hi) == pytest.approx(without.l_h(0, lo), rel=0.05)
+    assert with_plane.l_h(0, lo) == pytest.approx(without.l_h(0, lo), rel=0.1)
+    assert with_plane.l_h(0, hi) < 0.75 * without.l_h(0, hi)
+    assert with_plane.r_ohm(0, hi) > without.r_ohm(0, hi)

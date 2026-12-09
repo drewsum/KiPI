@@ -36,6 +36,8 @@ class LoopResult:
     voxels: int = 0
     seconds: float = 0.0
     solved_setup: Optional[object] = None
+    engine: str = "pypeec"              # "bars" or "pypeec"
+    bars: int = 0
 
     def index(self, probe: str) -> int:
         return self.probes.index(probe)
@@ -53,9 +55,12 @@ class LoopResult:
         return _interp(self.freqs, self.zii(i).real, f)
 
     def summary_lines(self) -> List[str]:
-        out = [f"PEEC: {', '.join(self.layers)}, {self.cell_mm:.2g} mm cells, {self.voxels} "
-               f"voxels, copper solved at {', '.join(fmt_hz(f) for f in self.solved_freqs)} "
-               f"in {self.seconds:.0f} s"]
+        model = (f"PEEC (bars): {', '.join(self.layers)}, cells from {self.cell_mm:.2g} mm, "
+                 f"{self.voxels} cells, {self.bars} bars" if self.engine == "bars" else
+                 f"PEEC (voxels): {', '.join(self.layers)}, {self.cell_mm:.2g} mm cells, "
+                 f"{self.voxels} voxels")
+        out = [f"{model[0].upper()}{model[1:]}, copper solved at "
+               f"{', '.join(fmt_hz(f) for f in self.solved_freqs)} in {self.seconds:.0f} s"]
         for i, p in enumerate(self.probes):
             out.append(f"{p}: " + "; ".join(
                 f"{fmt_hz(f)} {self.l_h(i, f) * 1e9:.3g} nH, {self.r_ohm(i, f) * 1e3:.3g} mΩ"

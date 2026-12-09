@@ -19,6 +19,8 @@ PEEC (T. Guillod, https://pypeec.otvam.ch). Units: mm in, SI into PyPEEC.
 from __future__ import annotations
 
 import math
+import os
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -91,6 +93,8 @@ class Board:
     d: Tuple[float, float, float]         # voxel size, mm
     pad_polys: Dict[int, list] = field(default_factory=dict)
     stats: dict = field(default_factory=dict)
+    size: Optional[np.ndarray] = None     # (n_vox,) each point's square cell side, mm
+                                          # (None: all d[0]); the bar engine's cells vary
 
 
 def _pads(snap, t: Terminal):
@@ -135,15 +139,135 @@ def _quiet_pypeec():
     os.environ["SCILOGGER"] = path
 
 
-def min_clearance(snap, nets: Sequence[str], layers: Sequence[int], crop) -> Optional[float]:
-    """The smallest gap (mm) between copper of different ``nets`` on any of ``layers``
-    within ``crop``, via columns included. The voxels must be smaller than it: a gap no
-    voxel centre falls in leaves the two nets' voxels touching, which shorts them."""
+def _pieces(snap, nets: Sequence[str], layers: Sequence[int], clip=None):
+    """The copper of ``nets`` on ``layers`` as (net, layer, polygon) pieces, clipped to
+    ``clip`` if given, and a union-find ``find`` over them that joins the pieces a via or
+    a pad on several layers (a through-hole pad's barrel) connects."""
+    pieces = []
+    for net in nets:
+        for l in layers:
+            g = net_layer_copper(snap, net, l, cut_drills=False)
+            if g is None or g.is_empty:
+                continue
+            if clip is not None:
+                g = g.intersection(clip)
+            pieces += [(net, l, q) for q in getattr(g, "geoms", [g]) if q.area > 0]
+    parent = list(range(len(pieces)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def join(hit):
+        for i in hit[1:]:
+            parent[find(i)] = find(hit[0])
+    for v in snap.vias:
+        pt = shapely.Point(v.position)
+        join([i for i, (net, l, q) in enumerate(pieces)
+              if net == v.net and l in v.layers and q.intersects(pt)])
+    for p in snap.pads:
+        drilled = np.max(np.atleast_1d(p.drill_mm or 0)) > 0
+        if p.net in nets and drilled and len([l for l in p.shapes if l in layers]) > 1:
+            pt = shapely.Point(p.position)
+            join([i for i, (net, l, q) in enumerate(pieces)
+                  if net == p.net and l in p.shapes and q.intersects(pt)])
+    return pieces, find
+
+
+GROW_MARGIN_MM = 1.0
+
+
+def _split(snap, nets, layers, crop, groups) -> list:
+    """The pieces (uncropped) of each net whose terminals ``crop`` cuts apart: for every
+    net whose pads (``groups``: one list of pads per terminal) are joined by its copper on
+    ``layers`` but not within ``crop``, all its pieces those pads touch."""
+    def joined(clip):
+        pieces, find = _pieces(snap, nets, layers, clip)
+        node: Dict[int, int] = {}                    # union of pieces through terminals
+        parent = {}
+
+        def root(x):
+            while parent.get(x, x) != x:
+                x = parent[x]
+            return x
+        per_net: Dict[str, list] = {}
+        for k, pads in enumerate(groups):
+            hit = {find(i) for i, (net, l, q) in enumerate(pieces) for p in pads
+                   if net == p.net and l in p.shapes
+                   and q.intersects(shapely.union_all([poly_to_shapely(x)
+                                                       for x in p.shapes[l]]))}
+            hit = sorted(hit)
+            for h in hit[1:]:
+                parent[root(h)] = root(hit[0])
+            node[k] = hit[0] if hit else None
+            if pads:
+                per_net.setdefault(pads[0].net, []).append(k)
+        return pieces, find, {net: {root(node[k]) for k in ks if node[k] is not None}
+                              for net, ks in per_net.items()}, root
+    out = []
+    _p, _f, cut, _r = joined(box(*crop))
+    pieces, find, whole, root = joined(None)
+    for net, roots in cut.items():
+        if len(roots) > 1 and len(whole.get(net, ())) == 1:
+            r = next(iter(whole[net]))
+            out += [q for i, (n, _l, q) in enumerate(pieces) if n == net and root(find(i)) == r]
+    return out
+
+
+def loop_crop(snap, nets: Sequence[str], layers: Sequence[int], crop, groups=()):
+    """``crop`` grown where it cuts the copper that joins the loop's terminals (``groups``:
+    the pads of each terminal): a loop closed by a trace that runs further from its pads
+    than the margin would otherwise be cut open. Only as far as that copper goes, so a
+    plane stays cropped to the margin when its cropped part still joins them."""
+    for _ in range(4):
+        pieces = _split(snap, nets, layers, crop, groups)
+        if not pieces:
+            break
+        x0, y0, x1, y1 = shapely.union_all(pieces).bounds
+        m = GROW_MARGIN_MM
+        crop = (min(crop[0], x0 - m), min(crop[1], y0 - m),
+                max(crop[2], x1 + m), max(crop[3], y1 + m))
+    return crop
+
+
+def min_trace_width(snap, nets: Sequence[str], layers: Sequence[int], crop) -> Optional[float]:
+    """The narrowest track (mm) of ``nets`` on ``layers`` within ``crop``. The voxels must
+    be narrower: a track no row of voxel centres runs along breaks up into pieces."""
+    area = box(*crop)
+    w = [t.width_mm for t in snap.tracks if t.net in nets and t.layer in layers
+         and area.intersects(shapely.LineString([t.start, t.end]))]
+    return min(w) if w else None
+
+
+def nets_in(snap, layers: Sequence[int], crop, leave_out: Sequence[str] = ()) -> List[str]:
+    """The nets with copper on ``layers`` within ``crop``, but ``leave_out``."""
+    area = box(*crop)
+    names = ({p.net for p in snap.pads} | {t.net for t in snap.tracks}
+             | {v.net for v in snap.vias} | {z.net for z in snap.zones})
+    found = []
+    for net in sorted(n for n in names if n and n not in leave_out):
+        for l in layers:
+            g = net_layer_copper(snap, net, l, cut_drills=False)
+            if g is not None and not g.is_empty and g.intersects(area):
+                found.append(net)
+                break
+    return found
+
+
+def min_clearance(snap, nets: Sequence[str], layers: Sequence[int], crop,
+                  others: Sequence[str] = ()) -> Optional[float]:
+    """The smallest gap (mm) between copper of different ``nets``, or between ``nets`` and
+    ``others``, on any of ``layers`` within ``crop``, via columns included. The voxels must
+    be smaller than it: a gap no voxel centre falls in leaves the copper either side
+    touching, which shorts the loop or joins other copper to it. (Gaps between two of
+    ``others`` do not count: joining them changes little.)"""
     crop_poly = box(*crop)
     best = None
     for l in layers:
         per = {}
-        for net in nets:
+        for net in [*nets, *others]:
             g = net_layer_copper(snap, net, l, cut_drills=False)
             cols = [shapely.Point(v.position).buffer(max(v.drill_mm, 0.25) / 2, quad_segs=4)
                     for v in snap.vias if v.net == net and l in v.layers]
@@ -155,16 +279,45 @@ def min_clearance(snap, nets: Sequence[str], layers: Sequence[int], crop) -> Opt
         names = list(per)
         for i in range(len(names)):
             for j in range(i + 1, len(names)):
+                if names[i] not in nets and names[j] not in nets:
+                    continue
                 d = per[names[i]].distance(per[names[j]])
                 best = d if best is None else min(best, d)
     return best
 
 
+class SplitCopper(RuntimeError):
+    """The modelled area cuts a net's copper between two of its terminals."""
+
+
+def _quiet_workers() -> None:
+    """Let PyPEEC's joblib workers start in the environment KiCad makes for the plugin.
+
+    On Windows, loky starts its workers with the venv's base interpreter. KiCad makes the
+    venv on pythonw.exe, so the workers have no stderr, and loky's faulthandler.enable()
+    kills each of them at once. An empty PYTHONFAULTHANDLER makes loky leave the
+    faulthandler alone; Python treats it as unset. Run as KiPI.exe (see
+    launcher.named_exe), the base interpreter Python reports is a KiPI.exe beside KiCad's
+    Python, which does not exist: KiCad's pythonw.exe there stands in for it.
+    """
+    if os.name != "nt" or sys.executable == getattr(sys, "_base_executable", sys.executable):
+        return
+    base = sys._base_executable
+    if not os.path.isfile(base):
+        stand_in = os.path.join(os.path.dirname(base), "pythonw.exe")
+        if os.path.isfile(stand_in):
+            sys._base_executable = base = stand_in
+    if os.path.basename(base).lower() == "pythonw.exe":
+        os.environ.setdefault("PYTHONFAULTHANDLER", "")
+
+
 def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: Sequence[Terminal],
             freqs: Sequence[float], dxy: float = 0.1, dz: Optional[float] = None,
             refs: Optional[Dict[str, Terminal]] = None, tolerance: Optional[dict] = None,
-            verbose: bool = False, n_jobs: int = 0, log=None) -> Board:
-    """The board N-port between ``terminals``; ``log`` (a callable) gets progress lines."""
+            verbose: bool = False, n_jobs: int = 0, log=None,
+            floating: bool = False) -> Board:
+    """The board N-port between ``terminals``; ``log`` (a callable) gets progress lines.
+    With ``floating``, copper no terminal reaches stays in (eddy currents flow in it)."""
     if not verbose:
         _quiet_pypeec()
     import pypeec
@@ -208,37 +361,51 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
             raise ValueError(f"{t.label()}: no pad copper on the modelled layers")
         term_geom[t] = per
 
-    # Copper pieces per net and layer; keep only those connected (through vias) to a
-    # terminal: PyPEEC needs a source on every conductor, and a piece no terminal reaches
-    # carries at most eddy currents (left out of this proof of concept).
-    pieces = []                                            # (net, layer, polygon)
-    for net in nets:
-        for l in layers:
-            g = net_layer_copper(snap, net, l, cut_drills=False)
-            if g is None or g.is_empty:
-                continue
-            g = g.intersection(crop_poly)
-            pieces += [(net, l, q) for q in getattr(g, "geoms", [g]) if q.area > 0]
-    parent = list(range(len(pieces)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    for v in snap.vias:
-        pt = shapely.Point(v.position)
-        hit = [i for i, (net, l, q) in enumerate(pieces)
-               if net == v.net and l in v.layers and q.intersects(pt)]
-        for i in hit[1:]:
-            parent[find(i)] = find(hit[0])
-    live = set()
+    # Copper pieces per net and layer, joined by vias and plated holes. Without
+    # ``floating``, only those a terminal reaches; with it, all of them: the rest carry
+    # eddy currents only, and each is tied to the reference at one spot (PyPEEC needs a
+    # source on every conductor).
+    pieces, find = _pieces(snap, nets, layers, crop_poly)
+    touched: Dict[Terminal, set] = {}
     for t, per in term_geom.items():
-        for i, (net, l, q) in enumerate(pieces):
-            if net == net_of[t] and l in per and q.intersects(per[l]):
-                live.add(find(i))
-    dropped = [i for i in range(len(pieces)) if find(i) not in live]
-    pieces = [p for i, p in enumerate(pieces) if find(i) in live]
+        touched[t] = {find(i) for i, (net, l, q) in enumerate(pieces)
+                      if net == net_of[t] and l in per and q.intersects(per[l])}
+    live = set().union(*touched.values()) if touched else set()
+    # A terminal joins the pieces it touches (its pad is one node).
+    comp = {}
+    for roots in touched.values():
+        roots = sorted(roots)
+        for r in roots:
+            comp.setdefault(r, r)
+        for r in roots[1:]:
+            a, b = comp[roots[0]], comp[r]
+            for k, v in comp.items():
+                if v == b:
+                    comp[k] = a
+    for net in nets:
+        ts = [t for t in terminals if net_of[t] == net]
+        groups = {comp[min(touched[t])] for t in ts if touched[t]}
+        if len(groups) > 1:
+            raise SplitCopper(
+                f"In the modelled area, the copper of {net} does not join "
+                f"{', '.join(t.label() for t in ts)}: the copper that connects them is outside "
+                "it, or on a layer that is not modelled. Raise the margin, or add the layer.")
+    dropped = [] if floating else [i for i in range(len(pieces)) if find(i) not in live]
+    # One idle source on the largest piece of each conductor no terminal reaches.
+    idle: Dict[str, Tuple[int, object]] = {}
+    if floating:
+        best: Dict[int, int] = {}
+        for i, (_net, _l, q) in enumerate(pieces):
+            r = find(i)
+            if r not in live and (r not in best or q.area > pieces[best[r]][2].area):
+                best[r] = i
+        for k, i in enumerate(best.values()):
+            _net, l, q = pieces[i]
+            spot = q.representative_point().buffer(1.5 * dxy, cap_style="square")
+            spot = spot.intersection(q)
+            if not spot.is_empty and spot.area > 0:
+                idle[f"P{k}"] = (l, spot)
+    pieces = [p for i, p in enumerate(pieces) if floating or find(i) in live]
 
     shapes: Dict[str, list] = {}
     for net in nets:
@@ -247,14 +414,19 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
         for pnet, l, q in pieces:
             if pnet == net:
                 shapes[dom] += _shapes(q, [f"L{l}"])
-        # vias: copper columns through the gaps they cross between modelled layers
-        for v in snap.vias:
-            if v.net != net or not crop_poly.contains(shapely.Point(v.position)):
+        # vias and through-hole pads: copper columns (their plated holes) through the gaps
+        # they cross between modelled layers
+        holes = [(v.position, v.drill_mm, v.layers) for v in snap.vias if v.net == net]
+        for p in snap.pads:
+            drill = [d for d in np.atleast_1d(p.drill_mm or 0) if d > 0]
+            if p.net == net and drill:
+                holes.append((p.position, min(drill), list(p.shapes)))
+        for pos, drill_mm, hole_layers in holes:
+            if not crop_poly.contains(shapely.Point(pos)):
                 continue
-            if not any(pn == net and q.intersects(shapely.Point(v.position))
-                       for pn, _, q in pieces):
-                continue                                   # via on a dropped piece
-            spans = sorted([l for l in v.layers if l in layers], key=lambda l: lay[l].index)
+            if not any(pn == net and q.intersects(shapely.Point(pos)) for pn, _, q in pieces):
+                continue                                   # hole on a dropped piece
+            spans = sorted([l for l in hole_layers if l in layers], key=lambda l: lay[l].index)
             if len(spans) < 2:
                 continue
             # the spanned copper layers and every gap between the top and bottom one
@@ -262,12 +434,14 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
             top_i, bot_i = lay[spans[0]].index, lay[spans[-1]].index
             tags = [f"L{l}" for l in layers if top_i <= lay[l].index <= bot_i] + \
                    [gap_tag[l] for l in bottom_up[:-1] if top_i < lay[l].index <= bot_i]
-            col = shapely.Point(v.position).buffer(max(v.drill_mm, 0.25) / 2, quad_segs=4)
+            col = shapely.Point(pos).buffer(max(drill_mm, 0.25) / 2, quad_segs=4)
             shapes[dom] += _shapes(col, sorted(set(tags)))
         if not shapes[dom]:
             del shapes[dom]
     for t, per in term_geom.items():
         shapes[t.name] = [s for l, g in per.items() for s in _shapes(g, [f"L{l}"])]
+    for name, (l, g) in idle.items():
+        shapes[name] = _shapes(g, [f"L{l}"])
 
     xmin, ymin, xmax, ymax = crop
     geometry = {
@@ -285,7 +459,7 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
         "data_conflict": {"resolve_rules": True, "resolve_random": False,
                           "conflict_rules": [
                               {"domain_resolve": [d for d in shapes if d.startswith("N_")],
-                               "domain_keep": [t.name for t in terminals]}]},
+                               "domain_keep": [t.name for t in terminals] + list(idle)}]},
         "data_integrity": {"check_integrity": False, "domain_connected": {},
                            "domain_adjacent": {}},
     }
@@ -294,7 +468,8 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
     t_mesh = time.perf_counter() - t0
     if log:
         log(f"PEEC mesh: {len(pieces)} copper pieces ({len(dropped)} without a terminal left "
-            f"out), {len(terminals)} terminals, in {t_mesh:.1f} s")
+            f"out, {len(idle)} conductors for eddy currents only), {len(terminals)} "
+            f"terminals, in {t_mesh:.1f} s")
 
     # Reference terminal per net (given, or the first terminal on it), the rest are ports.
     refs = dict(refs or {})
@@ -307,7 +482,9 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
                                     "orientation_type": "isotropic", "var_type": "lumped"}},
         "source_def": {t.name: {"domain_list": [t.name],
                                 "source_type": "voltage" if t in refs.values() else "current",
-                                "var_type": "lumped"} for t in terminals},
+                                "var_type": "lumped"} for t in terminals}
+                      | {name: {"domain_list": [name], "source_type": "voltage",
+                                "var_type": "lumped"} for name in idle},
         "sweep_solver": {},
     }
     for f in freqs:
@@ -319,6 +496,12 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
                 else:
                     sv[t.name] = {"I_re": 1.0 if t == exc else 0.0, "I_im": 0.0,
                                   "Y_re": 1e-9, "Y_im": 0.0}
+            # A conductor no terminal reaches is tied to the reference at one spot: with a
+            # single connection no net current flows through it, so this only fixes its
+            # potential (which nothing here depends on) and leaves the eddy currents as they
+            # are.
+            for name in idle:
+                sv[name] = {"V_re": 0.0, "V_im": 0.0, "Z_re": 1e-9, "Z_im": 0.0}
             problem["sweep_solver"][f"f{f:g}_p{k}"] = {
                 "init": None,
                 "param": {"freq": float(f), "material_val": {"copper": {"rho_re": RHO_CU,
@@ -329,11 +512,15 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
     tol = tolerance or yaml.safe_load(_default_tol())
     if n_jobs:
         tol["parallel_sweep"] = {"n_jobs": n_jobs, "n_threads": None}
+        _quiet_workers()
     t0 = time.perf_counter()
     sol = pypeec.run_solver_data(vox, problem, tol)
     t_solve = time.perf_counter() - t0
     if not sol.get("status", False):
-        raise RuntimeError("The PyPEEC solve failed")
+        raise RuntimeError(
+            "The PyPEEC solve failed (it found its matrix badly conditioned): most often the "
+            "voxels break the copper between two terminals apart. Try smaller cells, or check "
+            "that the loop is closed on the modelled layers.")
 
     init = sol["data_init"]
     pts = np.asarray(init["pts_net_c"]) * 1e3
@@ -364,7 +551,7 @@ def extract(snap, nets: Sequence[str], layers: Sequence[int], crop, terminals: S
     st_ = init["problem_status"]
     return Board(list(freqs), list(terminals), net_of, refs, ports, Z, J, pts, vox_layer,
                  {l: lay[l].name for l in layers}, (dxy, dxy, dz), pad_polys,
-                 {"voxels": st_["n_voxel_used"], "faces": st_["n_face_used"],
+                 {"idle": len(idle), "voxels": st_["n_voxel_used"], "faces": st_["n_face_used"],
                   "grid": list(init["n"]), "t_mesh": t_mesh, "t_solve": t_solve,
                   "dropped_pieces": len(dropped),
                   "solves": len(freqs) * N, "stack": stack})
