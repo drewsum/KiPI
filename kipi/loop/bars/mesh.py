@@ -37,6 +37,10 @@ GRADE = 0.25                    # a cell may grow by this much per mm from the l
 # (0.5 put a 2 mm microstrip's inductance 17 % under the uniform grid's; 0.25 within 0.1 %)
 PLATING_MM = 0.025              # a plated hole's wall
 MAX_CELLS = 400_000
+# Cells across a track of the loop's: a narrower track than this many finest cells gets
+# cells of its width over this count along it (fewer break a diagonal track up, as one
+# joined only at the cells' corners), graded out to the finest cells around it.
+CELLS_PER_TRACE = 2
 
 
 class MeshError(RuntimeError):
@@ -159,6 +163,24 @@ def _loop_edges(snap, nets: Sequence[str], layers: Sequence[int], crop_poly):
     return shapely.union_all(lines) if lines else None
 
 
+def _narrow_tracks(snap, nets: Sequence[str], layers: Sequence[int], crop_poly,
+                   h_fine: float) -> List[Tuple[object, float]]:
+    """The loop's tracks too narrow for ``h_fine`` cells, by width: [(their copper, the
+    cell they need)], so the cells are fine where the track is, not all over the board."""
+    by_w: Dict[float, list] = {}
+    for t in snap.tracks:
+        if t.net in nets and t.layer in layers and t.width_mm / CELLS_PER_TRACE < h_fine:
+            by_w.setdefault(round(t.width_mm, 4), []).append(
+                shapely.LineString([t.start, t.end]).buffer(t.width_mm / 2))
+    out = []
+    for w, geoms in sorted(by_w.items()):
+        g = shapely.union_all(geoms).intersection(crop_poly)
+        if not g.is_empty:
+            shapely.prepare(g)
+            out.append((g, max(H_MIN_MM, w / CELLS_PER_TRACE)))
+    return out
+
+
 def _owners(geoms, centres: np.ndarray, size: float) -> np.ndarray:
     """The net (index into ``geoms``) of each square cell of side ``size`` round
     ``centres`` (mm): the one whose copper covers most of it; -1 where none covers a
@@ -234,8 +256,10 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
     crop_poly = box(*crop)
     all_nets = list(dict.fromkeys([*nets, *others]))
     h_fine = max(H_MIN_MM, min(h_fine_mm, h_max_mm))
-    levels = max(0, math.ceil(math.log2(h_max_mm / h_fine)))
-    s0 = h_fine * (1 << levels)
+    narrow = _narrow_tracks(snap, nets, layers, crop_poly, h_fine)
+    h_min = min([h_fine] + [h for _, h in narrow])
+    levels = max(0, math.ceil(math.log2(h_max_mm / h_min)))
+    s0 = h_min * (1 << levels)
     edges = _loop_edges(snap, nets, layers, crop_poly)
 
     copper: Dict[int, Dict[str, object]] = {}
@@ -277,6 +301,11 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
             else:
                 d = np.full(len(kc), np.inf)
             target = h_fine + GRADE * np.maximum(0.0, d - s * 0.71)
+            if narrow:
+                pk = shapely.points(kc)
+                for g, h in narrow:
+                    dn = shapely.distance(g, pk)
+                    target = np.minimum(target, h + GRADE * np.maximum(0.0, dn - s * 0.71))
             qt.split(lv, [k for k, t in zip(keep, target) if s > t * 1.0001])
         qt.balance()
         # cells the balancing made that hold no copper

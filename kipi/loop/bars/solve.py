@@ -169,20 +169,15 @@ def _inductance(mesh: BarMesh, ex, keep, progress=None):
     return blocks
 
 
-def _lmul(blocks, X):
-    """L @ X, block by block, for a real or complex X (n, k)."""
-    out = np.zeros(X.shape, np.result_type(X.dtype, np.float64))
-    for idx, L in blocks:
-        out[idx] = _rmul(L, X[idx])
-    return out
-
-
-def _mesh_inductance(M: sp.csc_matrix, blocks, workers: int) -> np.ndarray:
+def _mesh_inductance(M: sp.csc_matrix, blocks, workers: int,
+                     out: Optional[np.ndarray] = None) -> np.ndarray:
     """Mᵀ L M (m, m), axis by axis, without the dense (n_bars, m) product: rows of Mᵀ L
     by sparse times dense, then times M, in row blocks on threads."""
     from concurrent.futures import ThreadPoolExecutor
     m = M.shape[1]
-    out = np.zeros((m, m))
+    whole = out is None
+    if whole:
+        out = np.zeros((m, m))
     for idx, L in blocks:
         Ma = M[idx].tocsc()
         Mat = Ma.T.tocsr()
@@ -196,7 +191,8 @@ def _mesh_inductance(M: sp.csc_matrix, blocks, workers: int) -> np.ndarray:
 
         with ThreadPoolExecutor(max(1, workers)) as ex:
             list(ex.map(rows, range(0, m, step)))
-    _symmetrize(out)
+    if whole:
+        _symmetrize(out)
     return out
 
 
@@ -263,12 +259,13 @@ def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> None:
     free = free_memory()
     if free is None:
         return
-    need = 0.0
-    for axis in (0, 1, 2):
-        sel = pm.axis == axis
-        n = int(sel.sum())
-        need += 8.0 * n * n * (3 if (count[sel] > 1).any() else 1)
-    need += 16.0 * m * m
+    sizes = [8.0 * int((pm.axis == a).sum()) ** 2 for a in (0, 1, 2)]
+    if (count == 1).all():
+        # one axis's inductances at a time, folded into the mesh matrix as they come;
+        # then the mesh matrix and its factors
+        need = max(max(sizes) + 8.0 * m * m, 16.0 * m * m)
+    else:
+        need = 3 * sum(sizes) + 16.0 * m * m
     if need > 0.9 * free:
         from kipi.loop.bars.mesh import MeshError
         raise MeshError(f"The bar model needs about {need / 2**30:.1f} GB and "
@@ -296,12 +293,16 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
     ex = ind.pool(len(mesh.r))
     keep: list = []
     try:
+        if (count == 1).all():
+            MtLM, LIp = _direct_inductance(pm, M, Ip, ex, progress)
+            if log:
+                log(f"  partial inductances and mesh matrix in {time.perf_counter() - t0:.1f} s"
+                    + (f" on {ex._max_workers} processes" if ex is not None else ""))
+            return (refs, ports) + _direct(pm, M, Ip, MtLM, LIp, freqs, log, progress)
         blocks = _inductance(pm, ex, keep, progress)
         if log:
             log(f"  partial inductances in {time.perf_counter() - t0:.1f} s"
                 + (f" on {ex._max_workers} processes" if ex is not None else ""))
-        if (count == 1).all():
-            return (refs, ports) + _direct(pm, M, Ip, blocks, keep, freqs, log, progress)
         return (refs, ports) + _sliced(mesh, pm, first, count, M, Ip, blocks, keep, ex,
                                        freqs, log, progress)
     finally:
@@ -310,22 +311,42 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
         ind.release(keep)
 
 
-def _direct(mesh, M, Ip, blocks, keep, freqs, log, progress):
-    """Unsliced bars: the mesh matrix built and factored densely per frequency."""
+def _direct_inductance(mesh: BarMesh, M, Ip, ex, progress):
+    """Mᵀ L M and L I_p, one axis's inductances at a time: each folded in and freed
+    before the next is built, so only the largest of them is ever held."""
+    m = M.shape[1]
+    MtLM = None              # made once the first inductances are: Windows maps a large
+    LIp = np.zeros(Ip.shape)  # shared matrix more readily with less memory committed
+    for axis in (0, 1, 2):
+        idx = np.nonzero(mesh.axis == axis)[0]
+        if not len(idx):
+            continue
+        keep: list = []
+        try:
+            L = ind.matrix(mesh.bars[idx], axis, ex=ex, keep=keep, progress=progress)
+            LIp[idx] = _rmul(L, Ip[idx])
+            if MtLM is None:
+                MtLM = np.zeros((m, m))
+            _mesh_inductance(M, [(idx, L)], _threads(), out=MtLM)
+            del L
+        finally:
+            ind.release(keep)
+    if MtLM is None:
+        MtLM = np.zeros((m, m))
+    _symmetrize(MtLM)
+    return MtLM, LIp
+
+
+def _direct(mesh, M, Ip, MtLM, LIp, freqs, log, progress):
+    """Unsliced bars: the mesh matrix factored densely per frequency."""
     t0 = time.perf_counter()
     Mt = M.T.tocsr()
     m, P = M.shape[1], Ip.shape[1]
-    LIp = _lmul(blocks, Ip)
-    MtLM = _mesh_inductance(M, blocks, _threads())
-    blocks.clear()
-    ind.release(keep)
     MtRM = (Mt @ sp.diags(mesh.r) @ M).tocsr()
     MtLIp = np.asarray(Mt @ LIp)
     MtRIp = np.asarray(Mt @ (mesh.r[:, None] * Ip))
     IpRIp = Ip.T @ (mesh.r[:, None] * Ip)
     IpLIp = Ip.T @ LIp
-    if log:
-        log(f"  mesh matrix in {time.perf_counter() - t0:.1f} s")
     Z: Dict[float, np.ndarray] = {}
     I: Dict[float, np.ndarray] = {}
     t0 = time.perf_counter()

@@ -267,6 +267,10 @@ def matrix(bars: np.ndarray, axis: int, chunk: int = 400_000, ex=None,
             if shm is not None:
                 shm.close()
                 shm.unlink()
+        if out is None:
+            # No shared memory (Windows refuses a large mapping when much memory is
+            # committed): the workers send their row blocks back instead.
+            out = _gathered(ex, n, b, cols, blocks, full, progress)
     if out is None:
         blocks = _blocks(n, chunk, full)
         out = np.empty((n, n))
@@ -280,6 +284,22 @@ def matrix(bars: np.ndarray, axis: int, chunk: int = 400_000, ex=None,
     for i0, i1 in blocks:                    # the lower triangle, mirrored
         out[i1:, i0:i1] = out[i0:i1, i1:].T
     return out
+
+
+def _gathered(ex, n: int, b: np.ndarray, cols: np.ndarray, blocks, full: bool, progress):
+    """:func:`matrix`'s blocks on the processes of ``ex``, returned to this one and
+    copied in; None if the pool fails."""
+    from kipi.core import workers
+    try:
+        out = np.empty((n, n))
+        futs = {ex.submit(_upper, b[i0:i1], cols if full else cols[i0:]): (i0, i1)
+                for i0, i1 in blocks}
+        for f in workers.finished(set(futs), progress or _NULL()):
+            i0, i1 = futs[f]
+            out[i0:i1, 0 if full else i0:] = f.result()
+        return out
+    except workers.POOL_ERRORS:
+        return None
 
 
 def _pairs(b: np.ndarray, i: np.ndarray, j: np.ndarray) -> np.ndarray:

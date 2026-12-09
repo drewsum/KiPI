@@ -196,8 +196,9 @@ def _hairpin_board():
 
 def test_a_hairpin_beyond_the_margin_is_taken_in_whole():
     # The track runs 20 mm from the pads, far beyond the margin: the modelled area grows to
-    # take it in, the cells shrink to two across the 0.2 mm track, and the through-hole
-    # pads' barrels join F.Cu to In1.Cu. A cut-open or broken-up loop fails in PyPEEC.
+    # take it in, the cells along the 0.2 mm track shrink to two across it (only there:
+    # elsewhere they stay at the layers' 0.2 mm spacing), and the through-hole pads'
+    # barrels join F.Cu to In1.Cu. A cut-open or broken-up loop fails in PyPEEC.
     from kipi.dc.pi.model import PISetup
     snap = _hairpin_board()
     setup = PISetup()
@@ -208,7 +209,7 @@ def test_a_hairpin_beyond_the_margin_is_taken_in_whole():
     r = solve_loop(snap, setup)
     notes = " ".join(r.notes)
     assert "grows to" in notes and "narrowest trace is 0.2 mm" in notes
-    assert r.cell_mm == pytest.approx(0.1)
+    assert r.cell_mm == pytest.approx(0.2)
     # 43 mm of 0.2 mm x 17.5 µm copper; a 20 x 2.5 mm loop of it: about 33 nH by formula
     r_dc = 1.72e-8 * 43e-3 / (0.2e-3 * 17.5e-6)
     assert r.r_ohm(0, 1e5) == pytest.approx(r_dc, rel=0.15)

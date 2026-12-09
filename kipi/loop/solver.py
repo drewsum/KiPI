@@ -232,7 +232,11 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
                          "under the loop")
             cell = new
     width = pp.min_trace_width(snap, nets, layers, crop)
-    if width is not None and width / CELLS_PER_TRACE < cell:
+    if bars and width is not None and width / CELLS_PER_TRACE < cell:
+        notes.append(f"The loop's narrowest trace is {width:.3g} mm wide: cells down to "
+                     f"{max(width / CELLS_PER_TRACE, MIN_CELL_MM):.3g} mm along its narrow "
+                     f"tracks, {cell:g} mm elsewhere")
+    elif width is not None and width / CELLS_PER_TRACE < cell:
         new = max(width / CELLS_PER_TRACE, MIN_CELL_MM)
         notes.append(f"The loop's narrowest trace is {width:.3g} mm wide: cells of "
                      f"{new:.3g} mm instead of {cell:g} mm, so the voxels do not break it up "
