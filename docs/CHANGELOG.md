@@ -73,6 +73,13 @@ milestones rather than versions that were ever set.
     documentation now says so.
 
 ### Fixed
+- **Boards with more than 32 copper layers open** (#272). ODB++, HyperLynx and EasyEDA
+  Pro boards are not limited to KiCad's 32 copper layers, but KiPI numbered copper as
+  KiCad does and stopped at In30.Cu: a 34-layer ODB++ job failed with *inner copper layer
+  In31.Cu is out of range*, and EasyEDA Pro refused more than 32 layers. Inner layers
+  past In30.Cu now get ids of their own (In31.Cu is 1031), clear of KiCad's, so every
+  setup, snapshot and results file saved before reads as it did. They take KiCad's
+  repeating inner-layer colors.
 - **Narrow traces over a plane have the microstrip's inductance** (#258). The AC solve gave
   copper narrower than about twice its height over its return the cavity model's
   μ₀·h/(2w) per length, with none of the field that fringes past its edges: a 0.25 mm
