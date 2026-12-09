@@ -334,7 +334,9 @@ title bar, or drag it onto the main window, to dock it again.</p>
     <i>(standalone)</i>, and the controls that need KiCad are hidden (see the
     <a href="#toolbar">toolbar</a>). Standalone opens KiCad board files
     (<code>.kicad_pcb</code>), ODB++ jobs, HyperLynx files (<code>.hyp</code>), EasyEDA
-    Pro projects (<code>.epro2</code>) and KiPI snapshots (<code>.kipi.json.gz</code>).</li>
+    Pro projects (<code>.epro2</code>) and KiPI snapshots (<code>.kipi.json.gz</code>).
+    KiCad boards have at most 32 copper layers; boards from the other formats can have
+    more.</li>
   <li><b>KiCad board files.</b> A <code>.kicad_pcb</code> from KiCad 7 to 10 reads the
     same as the plugin reads it from KiCad, so a board set up in the plugin opens standalone
     with its setup. Net classes come from the <code>.kicad_pro</code> next to it. KiPI uses

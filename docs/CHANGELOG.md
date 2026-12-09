@@ -17,6 +17,13 @@ milestones rather than versions that were ever set.
   list a board's pins, embed a SPICE model and check a setup against the board.
 
 ### Fixed
+- **Boards with more than 32 copper layers open** (#272). ODB++, HyperLynx and EasyEDA
+  Pro boards are not limited to KiCad's 32 copper layers, but KiPI numbered copper as
+  KiCad does and stopped at In30.Cu: a 34-layer ODB++ job failed with *inner copper layer
+  In31.Cu is out of range*, and EasyEDA Pro refused more than 32 layers. Inner layers
+  past In30.Cu now get ids of their own (In31.Cu is 1031), clear of KiCad's, so every
+  setup, snapshot and results file saved before reads as it did. They take KiCad's
+  repeating inner-layer colors.
 - **The HTML report's Losses table ends with the board's totals** Previously the Losses
   were split only by net group, with no per-layer and system totals. A new row was added
   to show the totals on each copper layer, in vias, in DC parts, and in all (#271).
