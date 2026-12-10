@@ -382,17 +382,20 @@ def mesh_count(mesh: BarMesh) -> int:
     return int(len(mesh.a) - used.sum() + len(np.unique(pieces[used])))
 
 
-# Rough timings of this solve on a 24-thread desktop (a 53 000-bar loop, 25 000 mesh
-# currents: 53 s for the mesh matrix, 17 s a frequency for the factors): the mesh
-# matrix by pairs of bars, the factors by the cube of the mesh currents.
-SECONDS_PER_PAIR = 3.8e-8
-SECONDS_PER_CUBE = 1.1e-12
+# Rough timings of this solve on a 24-thread desktop (a 50 000-bar loop, 23 000 mesh
+# currents: 33 s for the mesh matrix, 5 s a frequency for the Cholesky factor and as
+# much again for two dozen GMRES steps): the mesh matrix by pairs of bars, the factor
+# by the cube of the mesh currents, the steps by their square.
+SECONDS_PER_PAIR = 2.7e-8
+SECONDS_PER_CUBE = 4.5e-13
+SECONDS_PER_SQUARE = 1.8e-8
 
 
 def solve_seconds(pm: BarMesh, m: int, n_freqs: int) -> float:
     """A rough time for the solve of ``pm`` (bars through the whole foil)."""
     pairs = sum(float((pm.axis == a).sum()) ** 2 for a in (0, 1, 2))
-    return SECONDS_PER_PAIR * pairs + SECONDS_PER_CUBE * float(m) ** 3 * max(1, n_freqs)
+    per_freq = SECONDS_PER_CUBE * float(m) ** 3 + SECONDS_PER_SQUARE * float(m) ** 2
+    return SECONDS_PER_PAIR * pairs + per_freq * max(1, n_freqs)
 
 
 def memory_need(pm: BarMesh, count: np.ndarray, m: int, ports: int = 1):
