@@ -287,12 +287,14 @@ def matrix(bars: np.ndarray, axis: int, chunk: int = 400_000, ex=None,
 
 
 def upper_blocks(bars: np.ndarray, axis: int, ex=None, progress=None,
-                 chunk: int = 400_000, window: int = 3, max_rows: int = 0):
+                 chunk: int = 400_000, window: int = 3, max_rows: int = 0,
+                 post=None, post_args=None):
     """The upper triangle of :func:`matrix`'s matrix of ``bars``, as row blocks in no set
     order: (i0, i1, block), the block being rows i0..i1 against columns i0.. (its own
     rows' columns first), of ``max_rows`` rows at most if given. On the processes of
     ``ex`` when given, with ``window`` blocks a process in flight at most: the matrix is
-    never whole in memory."""
+    never whole in memory. With ``post`` (a module-level function), each block is
+    ``post(block, *post_args(i0, i1))`` instead, worked out where the block is."""
     import concurrent.futures as cf
     b = along_x(np.asarray(bars, float), axis)
     n = len(b)
@@ -308,7 +310,8 @@ def upper_blocks(bars: np.ndarray, axis: int, ex=None, progress=None,
             while todo or futs:
                 while todo and len(futs) < limit:
                     i0, i1 = todo.pop()
-                    futs[ex.submit(_upper, b[i0:i1], b[i0:])] = (i0, i1)
+                    futs[ex.submit(_upper_post, b[i0:i1], b[i0:], post,
+                                   post_args(i0, i1) if post else ())] = (i0, i1)
                 (progress or _NULL()).check_cancel()
                 done, _ = cf.wait(futs, timeout=0.2, return_when=cf.FIRST_COMPLETED)
                 for f in done:
@@ -324,7 +327,13 @@ def upper_blocks(bars: np.ndarray, axis: int, ex=None, progress=None,
         i0, i1 = todo.pop()
         if progress is not None:
             progress.check_cancel()
-        yield i0, i1, _upper(b[i0:i1], b[i0:])
+        yield i0, i1, _upper_post(b[i0:i1], b[i0:], post,
+                                  post_args(i0, i1) if post else ())
+
+
+def _upper_post(rows: np.ndarray, cols: np.ndarray, post, args):
+    block = _upper(rows, cols)
+    return block if post is None else post(block, *args)
 
 
 def _gathered(ex, n: int, b: np.ndarray, cols: np.ndarray, blocks, full: bool, progress):

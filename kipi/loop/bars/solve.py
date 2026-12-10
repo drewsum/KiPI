@@ -538,9 +538,12 @@ def _direct_inductance(mesh: BarMesh, M, Ip, ex, progress, scratch=None):
     m = M.shape[1]
     MtLM = scratch.zeros((m, m)) if scratch is not None else np.zeros((m, m))
     LIp = np.zeros(Ip.shape)
+    key = _morton(mesh.bars[:, :2] + mesh.bars[:, 3:5] / 2)
     for axis in (0, 1, 2):
         idx = np.nonzero(mesh.axis == axis)[0]
         if len(idx):
+            # bars near each other in blocks together: each block meets fewer loops
+            idx = idx[np.argsort(key[idx], kind="stable")]
             _fold_axis(mesh.bars[idx], axis, M[idx].tocsr(), Ip[idx], MtLM, LIp, idx, ex,
                        progress)
     _symmetrize(MtLM, add=True)
@@ -550,7 +553,9 @@ def _direct_inductance(mesh: BarMesh, M, Ip, ex, progress, scratch=None):
 def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarray,
                LIp: np.ndarray, idx: np.ndarray, ex, progress) -> None:
     """Add one axis's share to H, half of Mᵀ L M (H + Hᵀ is the whole: each row block's
-    square on the diagonal counts half), and to L I_p, block by block on threads."""
+    square on the diagonal counts half), and to L I_p, block by block: each block's
+    product with the mesh (:func:`_block_products`) where the block is worked out, the
+    sums here on threads."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
     Mt = Ma.T.tocsc()                                   # (m, n_a): columns are bars
@@ -558,13 +563,9 @@ def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarra
     threads = max(1, min(_threads(), FOLD_THREADS))
     room = threading.Semaphore(threads + 2)             # blocks waiting or in work
 
-    def fold(i0, i1, blk):
+    def fold(i0, i1, done):
         try:
-            k = i1 - i0
-            a = blk @ Ipa[i0:]
-            b = blk[:, k:].T @ Ipa[i0:i1]
-            blk[:, :k] *= 0.5
-            T = np.asarray(Mt[:, i0:] @ blk.T)           # (m, k): (blk M_a[i0:])ᵀ
+            a, b, T = done
             MR = Mt[:, i0:i1].tocsr()                  # (m, k): the loops through rows
             rows = np.nonzero(np.diff(MR.indptr))[0]
             MRr = MR[rows]
@@ -580,16 +581,44 @@ def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarra
 
     with ThreadPoolExecutor(threads) as pool:
         futs = []
-        for i0, i1, blk in ind.upper_blocks(bars, axis, ex=ex, progress=progress,
-                                            max_rows=FOLD_ROWS, window=2):
+        for i0, i1, done in ind.upper_blocks(
+                bars, axis, ex=ex, progress=progress, max_rows=FOLD_ROWS, window=2,
+                post=_block_products, post_args=lambda i0, i1: (Ma[i0:], Ipa[i0:], i1 - i0)):
             room.acquire()
-            futs.append(pool.submit(fold, i0, i1, blk))
+            futs.append(pool.submit(fold, i0, i1, done))
             if len(futs) > 4 * threads:                 # errors surface as they come
                 for f in [f for f in futs if f.done()]:
                     f.result()
                 futs = [f for f in futs if not f.done()]
         for f in futs:
             f.result()
+
+
+def _morton(xy: np.ndarray) -> np.ndarray:
+    """Z-order keys of points ``xy`` (n, 2): points near each other get keys near each
+    other, mostly."""
+    span = float(np.ptp(xy, axis=0).max()) or 1.0
+    q = ((xy - xy.min(axis=0)) / span * 65535).astype(np.uint64)
+
+    def spread(v):
+        for shift, mask in ((16, 0x0000FFFF0000FFFF), (8, 0x00FF00FF00FF00FF),
+                            (4, 0x0F0F0F0F0F0F0F0F), (2, 0x3333333333333333),
+                            (1, 0x5555555555555555)):
+            v = (v | (v << np.uint64(shift))) & np.uint64(mask)
+        return v
+    return spread(q[:, 0]) | (spread(q[:, 1]) << np.uint64(1))
+
+
+def _block_products(blk: np.ndarray, Ma_tail: sp.csr_matrix, Ip_tail: np.ndarray, k: int):
+    """For a row block ``blk`` (k, n') of the upper triangle of an axis's inductances
+    (rows i0..i1 against columns i0..): its share of L I_p in its rows and, through its
+    transpose, in the later rows; and (blk' M_a[i0:])ᵀ (m, k), blk' with its own
+    square halved."""
+    a = blk @ Ip_tail
+    b = blk[:, k:].T @ Ip_tail[:k]
+    blk[:, :k] *= 0.5
+    T = np.asarray(Ma_tail.T @ blk.T)
+    return a, b, np.ascontiguousarray(T)
 
 
 def _direct(mesh, M, Ip, MtLM, LIp, freqs, log, progress):
