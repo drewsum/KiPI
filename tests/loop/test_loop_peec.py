@@ -20,8 +20,9 @@ import make_boards as mb  # noqa: E402
 from kipi.dc.pi.model import DcLink, PinRef  # noqa: E402
 from kipi.loop import peec as pp  # noqa: E402
 from kipi.loop.model import LoopPart, LoopProbe  # noqa: E402
-from kipi.loop.solver import solve_loop  # noqa: E402
-from kipi.loop.viz import field_choices, field_overlay, loop_markers  # noqa: E402
+from kipi.loop.solver import LoopError, plan_loop, solve_loop  # noqa: E402
+from kipi.loop.viz import (field_choices, field_overlay, loop_markers,  # noqa: E402
+                           region_overlay)
 from kipi.noise.solver import solve_noise  # noqa: E402
 from noise_boards import buck_board  # noqa: E402
 from test_noise_solve import _setup  # noqa: E402
@@ -249,3 +250,105 @@ def test_a_plane_over_the_loop_carries_eddy_currents():
     assert with_plane.l_h(0, lo) == pytest.approx(without.l_h(0, lo), rel=0.1)
     assert with_plane.l_h(0, hi) < 0.75 * without.l_h(0, hi)
     assert with_plane.r_ohm(0, hi) > without.r_ohm(0, hi)
+
+
+def test_nothing_closing_the_loop_is_an_error():
+    """A probe across two nets with no part or capacitor between them would be an open
+    loop (a 1e12 Ω result): the solve says why instead."""
+    snap = buck_board()
+    setup = _buck_loop(snap)
+    setup.loop.parts.clear()
+    setup.loop.caps = False
+    with pytest.raises(LoopError, match="Nothing closes the loop"):
+        solve_loop(snap, setup)
+    setup.loop.caps = True
+    setup.loop.cap_radius_mm = 0.01
+    with pytest.raises(LoopError, match="Within"):
+        solve_loop(snap, setup)
+
+
+def test_the_fixed_grid_agrees_with_the_adaptive_bars(buck):
+    snap, _setup_, r = buck
+    setup = _buck_loop(snap)
+    setup.loop.engine = "bars_fixed"
+    setup.loop.cell_mm = 0.25
+    setup.loop.points_per_decade = 4
+    f = solve_loop(snap, setup)
+    assert any("fixed grid" in line for line in f.summary_lines())
+    assert f.l_h(0, 1e8) == pytest.approx(r.l_h(0, 1e8), rel=0.05)
+
+
+def test_the_area_solved_is_previewed(buck):
+    snap, setup, r = buck
+    ov = region_overlay(snap, setup)
+    assert ov is not None and "Area solved" in ov.note
+    (path,) = ov.loops
+    assert path.segments.shape == (4 * len(r.layers), 2, 3)
+    setup2 = _buck_loop(snap)
+    setup2.loop.probes.clear()
+    assert region_overlay(snap, setup2) is None
+
+
+def test_pads_on_a_layer_left_out():
+    """A capacitor on a layer the loop does not model is left out with a note (it has no
+    copper in the solve), and a probe there is an error before the solve."""
+    snap = buck_board()
+    for p in snap.pads:
+        if p.footprint == "C1":
+            p.shapes = {34: p.shapes[3]}                       # C1 on B.Cu
+    setup = _buck_loop(snap)
+    setup.loop.layers = ["F.Cu", "In1.Cu"]
+    plan = plan_loop(snap, setup)
+    assert "C1" not in [k.name for k in plan.parts]
+    assert any(n.startswith("C1 is on B.Cu") for n in plan.notes)
+    setup.loop.layers = []                    # the layers the pads are on: C1 is in
+    assert "C1" in [k.name for k in plan_loop(snap, setup).parts]
+    setup.loop.layers = ["In1.Cu"]
+    with pytest.raises(LoopError, match="Probe LS: its pads are on F.Cu"):
+        plan_loop(snap, setup)
+
+
+def test_the_area_grows_only_as_far_as_the_loop_needs():
+    """A plane on the loop's net that the hairpin runs into (100 mm of it) joins the pads
+    too: the modelled area grows to where the plane joins the hairpin, not over all of it."""
+    from kipi.core.model.board import Poly, Zone
+    from kipi.dc.pi.model import PISetup
+    from synthetic import IN1, rect
+    snap = _hairpin_board()
+    snap.zones = [Zone("zp", "LOOP", "", 0, filled={IN1: [Poly(rect(-20, 24.8, 40, 120))]})]
+    snap.invalidate_index()
+    setup = PISetup()
+    setup.loop.probes = [LoopProbe("hairpin", PinRef("J2", "LOOP", ["1"]),
+                                   PinRef("J2", "LOOP", ["2"]))]
+    setup.loop.layers, setup.loop.margin_mm = ["F.Cu", "In1.Cu"], 2.0
+    crop = plan_loop(snap, setup).crop
+    assert 24.5 < crop[3] < 28.0                  # the old, whole-plane growth: 121 mm
+    assert crop[2] - crop[0] < 45.0
+
+
+def test_the_area_edges_move_by_hand():
+    """Each edge of the area moves by hand after the automatic growth, out or in; an edge
+    cutting the hairpin leaves the loop open, which the plan says and the solve refuses.
+    The edges are saved with the setup."""
+    from kipi.dc.pi.model import PISetup
+    from kipi.loop.model import loop_from_dict, loop_to_dict
+    snap = _hairpin_board()
+    setup = PISetup()
+    setup.loop.probes = [LoopProbe("hairpin", PinRef("J2", "LOOP", ["1"]),
+                                   PinRef("J2", "LOOP", ["2"]))]
+    setup.loop.layers, setup.loop.margin_mm = ["F.Cu", "In1.Cu"], 2.0
+    auto = plan_loop(snap, setup).crop
+    setup.loop.extend_mm = [1.0, 2.0, -0.5, 0.0]           # left, right, top, bottom
+    plan = plan_loop(snap, setup)
+    assert plan.crop == pytest.approx((auto[0] - 1, auto[1] + 0.5, auto[2] + 2, auto[3]))
+    assert not plan.cut and any("moved by hand" in n for n in plan.notes)
+    setup.loop.extend_mm = [0.0, 0.0, 0.0, -10.0]          # the hairpin's end cut off
+    assert plan_loop(snap, setup).cut
+    with pytest.raises(LoopError, match="loop is open"):
+        solve_loop(snap, setup)
+    setup.loop.extend_mm = [-50.0, 0.0, 0.0, 0.0]
+    with pytest.raises(LoopError, match="cross"):
+        plan_loop(snap, setup)
+    back = loop_from_dict(loop_to_dict(setup.loop), lambda d: d, lambda d, _p: d)
+    assert back.extend_mm == [-50.0, 0.0, 0.0, 0.0]
+    assert loop_from_dict({}, None, None).extend_mm == [0.0, 0.0, 0.0, 0.0]

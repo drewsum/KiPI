@@ -251,6 +251,10 @@ class _Dense:
         return x
 
 
+# The peak memory over the dense matrices _check_memory counts.
+MEMORY_OVERHEAD = 1.3
+
+
 def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> None:
     """Refuse a model whose dense matrices would not fit in the memory free: the
     inductances per axis (three times over for sliced bars: the expansion's terms), the
@@ -266,6 +270,10 @@ def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> None:
         need = max(max(sizes) + 8.0 * m * m, 16.0 * m * m)
     else:
         need = 3 * sum(sizes) + 16.0 * m * m
+    # The worker processes' blocks and the products' temporaries come on top: measured at
+    # 1.2 times the matrices on a 52 000-bar board. Past the memory free, Windows pages
+    # to disk and the solve crawls rather than fails.
+    need *= MEMORY_OVERHEAD
     if need > 0.9 * free:
         from kipi.loop.bars.mesh import MeshError
         raise MeshError(f"The bar model needs about {need / 2**30:.1f} GB and "
@@ -603,7 +611,7 @@ def _near_slices(mesh, pm, first, count, taylor, delta, ex, progress) -> sp.csr_
 def extract(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int], crop,
             terminals: Sequence[pp.Terminal], freqs: Sequence[float], h_fine_mm: float,
             h_max_mm: float, refs: Optional[Dict[str, pp.Terminal]] = None, slices: int = 1,
-            log=None, progress=None) -> pp.Board:
+            refine: bool = True, log=None, progress=None) -> pp.Board:
     """The board N-port between ``terminals`` from the bar model, as a
     :class:`kipi.loop.peec.Board` (the PyPEEC engine's)."""
     from kipi.loop.bars import mesh as bm
@@ -615,7 +623,7 @@ def extract(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[i
             raise ValueError(f"{t.label()}: pads on several nets {sorted(ns)}")
         net_of[t] = ns.pop()
     mesh = bm.build(snap, nets, others, layers, crop, terminals, h_fine_mm, h_max_mm,
-                    slices=slices, log=log)
+                    slices=slices, refine=refine, log=log)
     t_mesh = time.perf_counter() - t0
     t0 = time.perf_counter()
     refs, ports, Z, I = solve(mesh, terminals, net_of, freqs, refs, log, progress)

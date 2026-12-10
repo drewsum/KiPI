@@ -16,7 +16,7 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
-    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QGridLayout, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from kipi.ac.gui.caps import add_file_buttons, describe_cap, models_from_values, new_cap
@@ -282,6 +282,7 @@ class LoopPanel(QWidget, PartSelection):
         s = self.setup.loop
         self.cmb_engine = QComboBox()
         self.cmb_engine.addItem("Bars (FastHenry-style, adaptive)", "bars")
+        self.cmb_engine.addItem("Bars, fixed grid (classical)", "bars_fixed")
         self.cmb_engine.addItem("Voxels (PyPEEC)", "pypeec")
         self.cmb_engine.setCurrentIndex(max(0, self.cmb_engine.findData(s.engine)))
         self.cmb_skin = QComboBox()
@@ -289,16 +290,32 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_skin.addItem("On: 3 layers through the copper", 3)
         self.cmb_skin.addItem("On, finer: 5 layers through the copper", 5)
         self._set_skin(s.slices)
+        self.spin_max = _spin(0.1, 8.0, s.max_cell_mm, 2, " mm", 0.25)
         self.spin_cell = _spin(0.02, 2.0, s.cell_mm, 3, " mm", 0.05)
         self.spin_margin = _spin(0.0, 50.0, s.margin_mm, 1, " mm", 0.5)
+        # Each edge of the area moved by hand: left, right, top, bottom (PCB editor's).
+        edges = QWidget()
+        g = QGridLayout(edges)
+        g.setContentsMargins(0, 0, 0, 0)
+        self.spin_edges = []
+        for i, (name, v) in enumerate(zip(("Left", "Right", "Top", "Bottom"), s.extend_mm)):
+            sp = _spin(-100.0, 100.0, v, 1, " mm", 0.5)
+            self.spin_edges.append(sp)
+            g.addWidget(QLabel(name), i // 2, 2 * (i % 2))
+            g.addWidget(sp, i // 2, 2 * (i % 2) + 1)
+        self.btn_edges = QPushButton("Reset")
+        g.addWidget(self.btn_edges, 2, 3)
         self.lst_layers = QListWidget()
         self.lst_layers.setMaximumHeight(120)
         self.chk_others = QCheckBox("Other nets' copper too (eddy currents)")
         self.chk_others.setChecked(s.others)
+        self._peec_form = f
         f.addRow("Copper model", self.cmb_engine)
+        f.addRow("Max cell size", self.spin_max)
         f.addRow("Cell size", self.spin_cell)
         f.addRow("Skin effect", self.cmb_skin)
         f.addRow("Copper around the pads", self.spin_margin)
+        f.addRow("Move the edges", edges)
         f.addRow("Layers", self.lst_layers)
         f.addRow(self.chk_others)
         tip(f, self.chk_others, "Model the copper of every other net in the region as well: "
@@ -310,14 +327,22 @@ class LoopPanel(QWidget, PartSelection):
         tip(f, self.cmb_engine, "Bars: each layer's copper as bars on a grid that is fine "
                                 "along the loop's copper and coarse away from it, on every "
                                 "layer; the board's thickness costs nothing, so a thin core "
-                                "between the outer layers is modelled as it is. Voxels "
+                                "between the outer layers is modelled as it is. Bars, "
+                                "fixed grid: the same bars on one uniform grid, the "
+                                "classical model, to compare with the adaptive one. Voxels "
                                 "(PyPEEC, installed separately): a uniform grid through "
                                 "the board's thickness too.")
-        tip(f, self.spin_cell, "Bars: the finest cell, along the edges of the loop's copper "
-                               "and over and under them on the other layers; cells grow "
-                               "away from there. Voxels: every voxel's side in the board "
-                               "plane, made smaller than the narrowest gap between the "
-                               "loop's nets. Smaller is more accurate and slower.")
+        tip(f, self.spin_max, "Adaptive bars: the largest cell, away from the loop's copper. "
+                              "Along its edges (and under and over them on the other layers) "
+                              "the cells are an eighth of this, finer still along narrow "
+                              "tracks (two cells across) and over a core thinner than that; "
+                              "they grow from there up to this size. Smaller is more "
+                              "accurate and slower.")
+        tip(f, self.spin_cell, "Fixed-grid bars: every cell's side, the same everywhere (the "
+                               "classical model, to compare with the adaptive one). Voxels: "
+                               "every voxel's side in the board plane, made smaller than the "
+                               "narrowest gap between the loop's nets. Smaller is more "
+                               "accurate and slower.")
         tip(f, self.cmb_skin, "Bars only: the current's crowding through the copper's "
                               "thickness, to the faces where a trace and the plane under it "
                               "face each other (skin and proximity effect). Each bar is split "
@@ -331,6 +356,16 @@ class LoopPanel(QWidget, PartSelection):
                               "times as long.")
         tip(f, self.spin_margin, "The copper modelled: the box round the loop parts', probes' "
                                  "and capacitors' pads, this much bigger on every side")
+        tip(f, edges, "Move each edge of the area solved (drawn in the 3D view) by hand, "
+                      "after it is grown to keep the loop's copper joined: left, right, top "
+                      "and bottom as in the PCB editor. Positive takes in more copper on "
+                      "that side, negative less. An edge that cuts the copper joining the "
+                      "loop's pads apart leaves the loop open: the 3D view says so.")
+        for sp, side in zip(self.spin_edges, ("left", "right", "top", "bottom")):
+            sp.setToolTip(f"Move the area's {side} edge (as in the PCB editor) by this much: "
+                          "positive takes in more copper, negative less")
+        self.btn_edges.setToolTip("Put the area's edges back where the margin and the "
+                                  "loop's copper put them")
         tip(f, self.lst_layers, "The copper layers modelled. None ticked: the outer layers the "
                                 "loop's pads are on and the next layer inward from each, "
                                 "where a surface loop's return current runs.")
@@ -353,7 +388,11 @@ class LoopPanel(QWidget, PartSelection):
         note.setStyleSheet("color: #999;")
         f.addRow(note)
         self.spin_cell.valueChanged.connect(self._settings_changed)
+        self.spin_max.valueChanged.connect(self._settings_changed)
         self.spin_margin.valueChanged.connect(self._settings_changed)
+        for sp in self.spin_edges:
+            sp.valueChanged.connect(self._settings_changed)
+        self.btn_edges.clicked.connect(self._reset_edges)
         self.lst_layers.itemChanged.connect(self._settings_changed)
         self.chk_others.toggled.connect(self._settings_changed)
         self.cmb_engine.currentIndexChanged.connect(self._settings_changed)
@@ -371,6 +410,9 @@ class LoopPanel(QWidget, PartSelection):
         self.lbl_pypeec.setVisible(not bars)
         self.btn_pypeec.setVisible(not ok and not bars)
         self.cmb_skin.setEnabled(bars)
+        adaptive = self.setup.loop.engine == "bars"
+        self._peec_form.setRowVisible(self.spin_max, adaptive)
+        self._peec_form.setRowVisible(self.spin_cell, not adaptive)
 
     def _install_pypeec(self):
         import importlib
@@ -408,7 +450,9 @@ class LoopPanel(QWidget, PartSelection):
         s.cap_radius_mm = self.spin_radius.value()
         s.cap_capacitance = self.chk_whole.isChecked()
         s.cell_mm = self.spin_cell.value()
+        s.max_cell_mm = self.spin_max.value()
         s.margin_mm = self.spin_margin.value()
+        s.extend_mm = [sp.value() for sp in self.spin_edges]
         s.others = self.chk_others.isChecked()
         s.engine = self.cmb_engine.currentData() or "bars"
         s.slices = int(self.cmb_skin.currentData() or 1)
@@ -418,6 +462,14 @@ class LoopPanel(QWidget, PartSelection):
         self.spin_radius.setEnabled(s.caps)
         self.chk_whole.setEnabled(s.caps)
         self._on_changed()
+
+    def _reset_edges(self):
+        """The area's edges back where the margin and the loop's copper put them."""
+        for sp in self.spin_edges:
+            sp.blockSignals(True)
+            sp.setValue(0.0)
+            sp.blockSignals(False)
+        self._settings_changed()
 
     def _set_skin(self, slices: int):
         """Show ``slices`` (layers through the copper) in the skin-effect choice; a count
@@ -434,7 +486,8 @@ class LoopPanel(QWidget, PartSelection):
                        (self.spin_fstop, s.f_stop_hz / 1e6),
                        (self.spin_ppd, s.points_per_decade), (self.spin_spd, s.solves_per_decade),
                        (self.spin_radius, s.cap_radius_mm), (self.spin_cell, s.cell_mm),
-                       (self.spin_margin, s.margin_mm)):
+                       (self.spin_max, s.max_cell_mm), (self.spin_margin, s.margin_mm),
+                       *zip(self.spin_edges, s.extend_mm)):
             wdg.blockSignals(True)
             wdg.setValue(v)
             wdg.blockSignals(False)

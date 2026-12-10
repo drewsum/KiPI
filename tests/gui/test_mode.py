@@ -120,3 +120,18 @@ def test_impedance_plot_is_a_tab_beside_the_3d_view_in_ac_only(window):
     _mode(window, "dc").setChecked(True)
     assert not _plot_tab_shown(window)
     assert window.views.currentWidget() is window.viewer
+
+
+def test_the_loop_area_edges_are_set_in_the_peec_tab(window):
+    """Move the edges: four boxes saved into the loop setup, and Reset puts them back."""
+    lp = window.loop_panel
+    lp.setEnabled(True)                    # as with a board loaded
+    if lp.setup is None:
+        from kipi.dc.pi.model import PISetup
+        lp.setup = PISetup()
+    for sp, v in zip(lp.spin_edges, (1.0, -2.0, 0.5, 3.0)):
+        sp.setValue(v)
+    assert lp.setup.loop.extend_mm == [1.0, -2.0, 0.5, 3.0]
+    lp.btn_edges.click()
+    assert lp.setup.loop.extend_mm == [0.0, 0.0, 0.0, 0.0]
+    assert [sp.value() for sp in lp.spin_edges] == [0.0] * 4

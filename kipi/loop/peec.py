@@ -179,7 +179,7 @@ def _pieces(snap, nets: Sequence[str], layers: Sequence[int], clip=None):
 GROW_MARGIN_MM = 1.0
 
 
-def _split(snap, nets, layers, crop, groups) -> list:
+def _split(snap, nets, layers, crop, groups, cache=None) -> list:
     """The pieces (uncropped) of each net whose terminals ``crop`` cuts apart: for every
     net whose pads (``groups``: one list of pads per terminal) are joined by its copper on
     ``layers`` but not within ``crop``, all its pieces those pads touch."""
@@ -206,9 +206,12 @@ def _split(snap, nets, layers, crop, groups) -> list:
                 per_net.setdefault(pads[0].net, []).append(k)
         return pieces, find, {net: {root(node[k]) for k in ks if node[k] is not None}
                               for net, ks in per_net.items()}, root
+    cache = {} if cache is None else cache          # the uncropped copper, kept between calls
+    if "whole" not in cache:
+        cache["whole"] = joined(None)
     out = []
     _p, _f, cut, _r = joined(box(*crop))
-    pieces, find, whole, root = joined(None)
+    pieces, find, whole, root = cache["whole"]
     for net, roots in cut.items():
         if len(roots) > 1 and len(whole.get(net, ())) == 1:
             r = next(iter(whole[net]))
@@ -219,17 +222,36 @@ def _split(snap, nets, layers, crop, groups) -> list:
 def loop_crop(snap, nets: Sequence[str], layers: Sequence[int], crop, groups=()):
     """``crop`` grown where it cuts the copper that joins the loop's terminals (``groups``:
     the pads of each terminal): a loop closed by a trace that runs further from its pads
-    than the margin would otherwise be cut open. Only as far as that copper goes, so a
-    plane stays cropped to the margin when its cropped part still joins them."""
-    for _ in range(4):
-        pieces = _split(snap, nets, layers, crop, groups)
-        if not pieces:
-            break
-        x0, y0, x1, y1 = shapely.union_all(pieces).bounds
-        m = GROW_MARGIN_MM
-        crop = (min(crop[0], x0 - m), min(crop[1], y0 - m),
-                max(crop[2], x1 + m), max(crop[3], y1 + m))
-    return crop
+    than the margin would otherwise be cut open.
+
+    The box grows evenly, by the least (to GROW_MARGIN_MM) that keeps the terminals joined,
+    and never past the copper that joins them: a plane joined to the pads by vias a few mm
+    away grows the box by those few mm, not to the whole plane."""
+    cache: dict = {}
+    pieces = _split(snap, nets, layers, crop, groups, cache)
+    if not pieces:
+        return crop
+    m = GROW_MARGIN_MM
+    x0, y0, x1, y1 = shapely.union_all(pieces).bounds
+    full = (min(crop[0], x0 - m), min(crop[1], y0 - m),
+            max(crop[2], x1 + m), max(crop[3], y1 + m))
+    def grown(d):
+        return (max(full[0], crop[0] - d), max(full[1], crop[1] - d),
+                min(full[2], crop[2] + d), min(full[3], crop[3] + d))
+
+    def split(d):
+        c = grown(d)
+        return c != full and bool(_split(snap, nets, layers, c, groups, cache))
+
+    # Double until the terminals are joined (or the box is the old, whole-copper one),
+    # then halve the step back down to GROW_MARGIN_MM.
+    lo, hi = 0.0, m
+    while split(hi) and grown(hi) != full:
+        lo, hi = hi, hi * 2
+    while hi - lo > m:
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if split(mid) else (lo, mid)
+    return tuple(float(v) for v in grown(hi))
 
 
 def min_trace_width(snap, nets: Sequence[str], layers: Sequence[int], crop) -> Optional[float]:

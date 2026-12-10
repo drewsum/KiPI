@@ -15,9 +15,11 @@ import math
 import os
 import re
 import time
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+import shapely
 
 from kipi.core.geometry.copper import poly_to_shapely
 from kipi.core.progress import NULL, ProgressReporter
@@ -33,9 +35,15 @@ CELL_PER_GAP = 0.9
 # Cells across the loop's narrowest trace: fewer break a diagonal one up, and one cell
 # rounds its width (and so its resistance) to the grid.
 CELLS_PER_TRACE = 2
-# The bar model's coarsest cells, away from the loop's copper.
-H_MAX_MM = 2.0
+# The adaptive bars' finest cells, along the loop's copper edges: the largest cell over
+# this (three quadtree levels).
+FINE_PER_MAX = 8
 MIN_CELL_MM = 0.05
+
+
+def _pad_copper(pad):
+    """A pad's copper on all its layers, as one shapely geometry (mm)."""
+    return shapely.union_all([poly_to_shapely(q) for ps in pad.shapes.values() for q in ps])
 
 
 class LoopError(ValueError):
@@ -87,17 +95,25 @@ def solve_freqs(f0: float, f1: float, per_decade: int) -> List[float]:
     return [float(f) for f in np.logspace(math.log10(f0), math.log10(f1), n + 1)]
 
 
+def _named_layers(snap, s) -> Optional[List[int]]:
+    """The copper layers named in the setup, or None if it names none."""
+    if not s.layers:
+        return None
+    by_name = {c.name: c.id for c in snap.stackup.copper}
+    missing = [n for n in s.layers if n not in by_name]
+    if missing:
+        raise LoopError(f"The board has no copper layer {', '.join(missing)}")
+    return [by_name[n] for n in s.layers]
+
+
 def _layers(snap, s, pad_layers: set) -> List[int]:
     """The copper layers modelled: the ones named in the setup, else the outer layers the
     loop's pads are on and the next layer inward from each (where the return current of a
     loop on the surface runs)."""
     cu = sorted(snap.stackup.copper, key=lambda c: c.index)
-    by_name = {c.name: c.id for c in cu}
-    if s.layers:
-        missing = [n for n in s.layers if n not in by_name]
-        if missing:
-            raise LoopError(f"The board has no copper layer {', '.join(missing)}")
-        return [by_name[n] for n in s.layers]
+    named = _named_layers(snap, s)
+    if named is not None:
+        return named
     order = [c.id for c in cu]
     outer = [l for l in (order[0], order[-1]) if l in pad_layers] or [order[0]]
     out = set()
@@ -113,17 +129,32 @@ def _jobs() -> int:
     return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
-def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> LoopResult:
-    """Solve the setup's loop: every probe's impedance and the current density."""
-    progress = progress or NULL
+@dataclass
+class LoopPlan:
+    """What a solve models, worked out before it: the probes, the parts closing the loop
+    (capacitors included), their terminals and pads, the nets, layers and the box of
+    copper modelled (mm), with notes on what was decided."""
+    probes: list
+    parts: list
+    terminals: list
+    loop_pads: list
+    groups: list
+    nets: List[str]
+    layers: List[int]
+    crop: Tuple[float, float, float, float]
+    notes: List[str]
+    # The edges moved by hand cut the copper joining the loop's pads apart.
+    cut: bool = False
+
+
+def plan_loop(snap, setup) -> LoopPlan:
+    """The parts, layers and copper box of the setup's loop (the solve's first step, also
+    the 3D view's preview of the area solved). Raises LoopError when it cannot be set up."""
     errors = validate_loop(setup)
     if errors:
         raise LoopError("; ".join(errors))
     s = setup.loop
-    t_start = time.perf_counter()
     notes: List[str] = []
-    progress.stage("Loop impedance: setting up")
-
     # The probes and the parts that close the loop, as terminals.
     owner: Dict[str, pp.Terminal] = {}                       # pad id -> terminal
 
@@ -163,8 +194,28 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
     nets = list(dict.fromkeys(t.net for p in probes for t in (p.plus, p.minus)))
     nets += [n for p in parts for n in (p.a.net, p.b.net) if n not in nets]
 
-    # The capacitors with a model on two of the loop's nets, near its pads.
-    pts = np.array([p.position for p in loop_pads], float)
+    # The layers named in the setup (None: chosen from the pads below). A pad on none of
+    # them has no copper in the solve, so it cannot carry current into the loop.
+    named = _named_layers(snap, s)
+    names = {c.id: c.name for c in snap.stackup.copper}
+
+    def off_layers(pads) -> bool:
+        return named is not None and not any(l in named for p in pads for l in p.shapes)
+
+    def where(pads) -> str:
+        return ", ".join(names.get(l, str(l)) for l in
+                         dict.fromkeys(l for p in pads for l in p.shapes))
+
+    for g, what in zip(groups, [f"Probe {pr.name}" for pr in s.probes for _ in (0, 1)]
+                       + [f"Loop part {k.name}" for k in s.parts if k.state != "open"
+                          for _ in (0, 1)]):
+        if off_layers(g):
+            raise LoopError(f"{what}: its pads are on {where(g)}, which the loop does not "
+                            "model: tick it under Layers (PEEC tab), or tick none to model "
+                            "the layers the pads are on")
+
+    # The capacitors with a model on two of the loop's nets, near its pads (edge to edge).
+    near = shapely.union_all([_pad_copper(p) for p in loop_pads])
     if s.caps:
         for m in setup.caps:
             for ref in m.refs:
@@ -174,9 +225,13 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
                 cap_nets = list(dict.fromkeys(p.net for p in pads))
                 if len(cap_nets) != 2 or not set(cap_nets) <= set(nets):
                     continue
-                d = min(float(np.min(np.hypot(*(pts - np.array(p.position, float)).T)))
-                        for p in pads)
-                if d > s.cap_radius_mm:
+                d = min(float(shapely.distance(near, _pad_copper(p))) for p in pads)
+                if d > s.cap_radius_mm + 1e-6:
+                    continue
+                if off_layers(pads):
+                    notes.append(f"{ref} is on {where(pads)}, which the loop does not "
+                                 "model: left out (tick it under Layers, PEEC tab, to take "
+                                 "it in)")
                     continue
                 if s.cap_capacitance and not (m.capacitance_f > 0 or m.uses_spice):
                     notes.append(f"{ref}: its model {m.name} has no capacitance; left out")
@@ -199,12 +254,18 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
         else:
             notes.append(f"No capacitor with a model on two of the loop's nets within "
                          f"{s.cap_radius_mm:g} mm of its pads")
+    if not parts and all(p.plus.net != p.minus.net for p in probes):
+        far = ("" if not s.caps else
+               f": no capacitor with a model on its two nets within {s.cap_radius_mm:g} mm "
+               "of its pads. Raise \"Within\" (Sweep tab) to take in capacitors further "
+               "away, give them a model (Capacitors tab), or add a loop part")
+        raise LoopError("Nothing closes the loop" + (far or ": add a loop part, or tick "
+                        "\"Capacitors with a model in the loop\""))
 
     terminals = list(dict.fromkeys([*(t for p in probes for t in (p.plus, p.minus)),
                                     *(t for p in parts for t in (p.a, p.b))]))
     pad_layers = {l for p in loop_pads for l in p.shapes}
     layers = _layers(snap, s, pad_layers)
-    lay = {c.id: c for c in snap.stackup.copper}
 
     # The copper modelled: round the loop's pads.
     bounds = np.array([poly_to_shapely(q).bounds for p in loop_pads
@@ -218,25 +279,68 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
                      f"the modelled area grows to {grown[2] - grown[0]:.1f} x "
                      f"{grown[3] - grown[1]:.1f} mm to take it in")
         crop = grown
-    cell = s.cell_mm
+    left, right, top, bottom = (list(s.extend_mm or []) + [0.0] * 4)[:4]
+    cut = False
+    if any((left, right, top, bottom)):
+        moved = (crop[0] - left, crop[1] - top, crop[2] + right, crop[3] + bottom)
+        if moved[2] - moved[0] <= 0 or moved[3] - moved[1] <= 0:
+            raise LoopError("The area's edges, moved by hand, cross: move them inward less "
+                            "(Move the edges, PEEC tab)")
+        crop = moved
+        notes.append(f"The area's edges moved by hand (left {left:+g}, right {right:+g}, "
+                     f"top {top:+g}, bottom {bottom:+g} mm): {crop[2] - crop[0]:.1f} x "
+                     f"{crop[3] - crop[1]:.1f} mm")
+        if min(left, right, top, bottom) < 0 and pp._split(snap, nets, layers, crop, groups):
+            cut = True
+            notes.append("The area as moved cuts the copper joining the loop's pads apart, "
+                         "so the loop is open: move the edges inward less")
+    return LoopPlan(probes, parts, terminals, loop_pads, groups, nets, layers, crop, notes,
+                    cut)
+
+
+def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> LoopResult:
+    """Solve the setup's loop: every probe's impedance and the current density."""
+    progress = progress or NULL
+    s = setup.loop
+    t_start = time.perf_counter()
+    progress.stage("Loop impedance: setting up")
+    plan = plan_loop(snap, setup)
+    if plan.cut:
+        raise LoopError(plan.notes[-1])
+    probes, parts, terminals, nets, layers, crop, notes = (
+        plan.probes, plan.parts, plan.terminals, plan.nets, plan.layers, plan.crop,
+        plan.notes)
+    lay = {c.id: c for c in snap.stackup.copper}
     bars = s.engine != "pypeec"
-    if bars:
-        # Return currents crowd within about one dielectric thickness of the trace above:
-        # the finest cells no bigger than the thinnest gap between modelled layers.
-        zs = sorted((lay[l].z_bottom_mm, lay[l].z_top_mm) for l in layers)
-        gaps = [b0 - t0 for (_b, t0), (b0, _t) in zip(zs, zs[1:])]
+    adaptive = s.engine == "bars"
+    h_max = max(s.max_cell_mm, MIN_CELL_MM)
+    cell = h_max / FINE_PER_MAX if adaptive else s.cell_mm
+    # Return currents crowd within about one dielectric thickness of the trace above: the
+    # adaptive bars' finest cells no bigger than the thinnest gap between modelled layers.
+    zs = sorted((lay[l].z_bottom_mm, lay[l].z_top_mm) for l in layers)
+    gaps = [b0 - t0 for (_b, t0), (b0, _t) in zip(zs, zs[1:])]
+    if adaptive:
         if gaps and min(gaps) < cell:
             new = max(min(gaps), MIN_CELL_MM)
             notes.append(f"The modelled layers are {min(gaps):.3g} mm apart: finest cells of "
                          f"{new:.3g} mm instead of {cell:g} mm, to resolve the return current "
                          "under the loop")
             cell = new
+    elif bars:
+        if gaps and min(gaps) < cell:
+            notes.append(f"The modelled layers are {min(gaps):.3g} mm apart, closer than the "
+                         f"{cell:g} mm cells: the return current under the loop is not "
+                         "resolved (the adaptive bars refine there)")
     width = pp.min_trace_width(snap, nets, layers, crop)
-    if bars and width is not None and width / CELLS_PER_TRACE < cell:
+    if adaptive and width is not None and width / CELLS_PER_TRACE < cell:
         notes.append(f"The loop's narrowest trace is {width:.3g} mm wide: cells down to "
                      f"{max(width / CELLS_PER_TRACE, MIN_CELL_MM):.3g} mm along its narrow "
                      f"tracks, {cell:g} mm elsewhere")
-    elif width is not None and width / CELLS_PER_TRACE < cell:
+    elif bars and width is not None and width < cell:
+        notes.append(f"The loop's narrowest trace is {width:.3g} mm wide, narrower than the "
+                     f"{cell:g} mm cells: its bars are narrowed to its width, but the current "
+                     "across it is not resolved")
+    elif not bars and width is not None and width / CELLS_PER_TRACE < cell:
         new = max(width / CELLS_PER_TRACE, MIN_CELL_MM)
         notes.append(f"The loop's narrowest trace is {width:.3g} mm wide: cells of "
                      f"{new:.3g} mm instead of {cell:g} mm, so the voxels do not break it up "
@@ -273,9 +377,9 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
     progress.expect(10.0 + 2.0 * len(solved) * len(terminals))
     if bars:
         from kipi.loop.bars import solve as bs
-        h_max = min(H_MAX_MM, max(0.5, 16 * cell))
-        b = bs.extract(snap, nets, others, layers, crop, terminals, solved, cell, h_max,
-                       slices=max(1, int(s.slices)), log=progress.info, progress=progress)
+        b = bs.extract(snap, nets, others, layers, crop, terminals, solved, cell,
+                       h_max if adaptive else cell, slices=max(1, int(s.slices)),
+                       refine=adaptive, log=progress.info, progress=progress)
     else:
         b = pp.extract(snap, nets + others, layers, crop, terminals, solved, dxy=cell,
                        dz=dz, n_jobs=_jobs(), log=progress.info, floating=s.others)
@@ -300,7 +404,7 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
     result = LoopResult(names, np.array(sweep), z, solved, currents, maps, notes,
                         [lay[l].name for l in layers], nets, cell, int(b.stats["voxels"]),
                         time.perf_counter() - t_start,
-                        engine=b.stats.get("engine", "pypeec"),
+                        engine=s.engine if bars else "pypeec",
                         bars=int(b.stats.get("bars", 0)))
     for line in result.summary_lines():
         progress.info(line)

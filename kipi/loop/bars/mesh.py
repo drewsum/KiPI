@@ -248,15 +248,16 @@ def _fit_to_copper(rows: np.ndarray, axis: np.ndarray, layer: np.ndarray, net: L
 
 def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int], crop,
           terminals: Sequence[pp.Terminal], h_fine_mm: float, h_max_mm: float,
-          slices: int = 1, log=None) -> BarMesh:
+          slices: int = 1, refine: bool = True, log=None) -> BarMesh:
     """Bars for the copper of ``nets`` (the loop's) and ``others`` on ``layers`` within
     ``crop`` (mm), finest (``h_fine_mm``) along the loop's copper edges and up to
-    ``h_max_mm`` away from them."""
+    ``h_max_mm`` away from them; ``refine`` False: no finer cells along narrow tracks
+    either (with ``h_fine_mm`` = ``h_max_mm``, a uniform grid)."""
     lay = {c.id: c for c in snap.stackup.copper}
     crop_poly = box(*crop)
     all_nets = list(dict.fromkeys([*nets, *others]))
     h_fine = max(H_MIN_MM, min(h_fine_mm, h_max_mm))
-    narrow = _narrow_tracks(snap, nets, layers, crop_poly, h_fine)
+    narrow = _narrow_tracks(snap, nets, layers, crop_poly, h_fine) if refine else []
     h_min = min([h_fine] + [h for _, h in narrow])
     levels = max(0, math.ceil(math.log2(h_max_mm / h_min)))
     s0 = h_min * (1 << levels)

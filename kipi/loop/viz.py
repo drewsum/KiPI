@@ -10,7 +10,9 @@ import numpy as np
 
 from kipi.dc.viz.markers import PartMarker, link_part, markers_from
 from kipi.loop.result import LoopResult, fmt_hz
-from kipi.noise.viz import FIELD_DECADES, FieldOverlay
+from kipi.noise.viz import FIELD_DECADES, FieldOverlay, LoopOverlay, LoopPath
+
+REGION_COLOR = "#4fc3f7"
 
 
 def loop_markers(snap, setup, nets: Iterable[str]) -> List[PartMarker]:
@@ -83,3 +85,35 @@ def field_overlay(result: Optional[LoopResult], keys: Sequence[str]) -> Optional
             "forward path (inductance).")
     return FieldOverlay("Loop current density per A (A/mm²)", "A/mm²", pts, m0.nx, ny,
                         mag, vec, (top / 10 ** FIELD_DECADES, top), None, note=note)
+
+
+def region_overlay(snap, setup) -> Optional[LoopOverlay]:
+    """The copper the solve models, before solving: its box drawn on each modelled
+    layer, named with its size and the parts closing the loop; None when the loop cannot
+    be set up yet (no probe, nothing closing it, ...)."""
+    if snap is None or setup is None:
+        return None
+    from kipi.loop.solver import LoopError, plan_loop
+    try:
+        plan = plan_loop(snap, setup)
+    except (LoopError, ValueError, KeyError):
+        return None
+    x0, y0, x1, y1 = plan.crop
+    lay = {c.id: c for c in snap.stackup.copper}
+    corners = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    segs = []
+    for l in plan.layers:
+        z = lay[l].z_top_mm if l in lay else 0.0
+        pts = np.column_stack([corners, np.full(4, z)])
+        segs += [(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+    if not segs:
+        return None
+    segs = np.asarray(segs, float)
+    top = max((lay[l].z_top_mm for l in plan.layers if l in lay), default=0.0)
+    names = ", ".join(lay[l].name for l in plan.layers if l in lay)
+    label = (f"Area solved: {x1 - x0:.1f} x {y1 - y0:.1f} mm on {names}"
+             f" ({len(plan.parts)} part(s) closing the loop)"
+             + (": its edges cut the loop open" if plan.cut else ""))
+    path = LoopPath("region", label, segs, np.zeros((0, 3)), np.zeros((0, 3)),
+                    REGION_COLOR, np.array([x0, y0, top]))
+    return LoopOverlay([path], note=label)

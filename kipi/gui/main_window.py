@@ -1412,17 +1412,23 @@ class MainWindow(QMainWindow):
             from kipi.ac.viz.markers import ac_markers
             markers = ac_markers(self.snapshot, setup, nets)
         self.viewer.set_pi_markers(markers)
-        if self.mode == "noise":
-            self._show_coupling(front=False)  # a new board's view starts without it
+        if self.mode in ("noise", "loop"):
+            # Coupled Noise: a new board's view starts without it; Loop impedance: the
+            # area solved follows the setup
+            self._show_coupling(front=False)
 
     def _show_coupling(self, front: bool = True):
         """Draw the Coupled Noise victim's coupling picked in its results in the 3D view
-        (#152), and bring the view to the front; only in that mode."""
+        (#152), or Loop impedance's area solved and current density, and bring the view
+        to the front; only in those modes."""
         if self._closed:
             return
         noise = self.mode == "noise"
         ov = self.noise_panel.coupling_overlay() if noise else None
         loops = self.noise_panel.hot_loops_overlay() if noise else None
+        if self.mode == "loop":
+            from kipi.loop.viz import region_overlay
+            loops = region_overlay(self.snapshot, self.solve_panel.setup)
         fields = (self.noise_panel.fields_overlay() if noise else
                   self.loop_panel.fields_overlay() if self.mode == "loop" else None)
         if ov is None and loops is None and fields is None and self.viewer.coupling is None \
