@@ -8,11 +8,13 @@ from its probes, with every source off.
 
 from __future__ import annotations
 
+import atexit
+import copy
 import html
 from typing import Dict, List, Optional
 
 import numpy as np
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import QThread, QTimer, Qt, Signal
 from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
@@ -81,6 +83,41 @@ class LoopPartEditor(LinkEditor):
         self.part.state = self.cmb_state.currentData() or "on"
         self._values_enabled()
         self.changed.emit()
+
+
+# The size of the model is worked out this long after the last change to the setup.
+SIZE_DELAY_MS = 600
+_JOBS: set = set()
+
+
+@atexit.register
+def _wait_for_jobs():
+    for job in list(_JOBS):
+        job.wait()
+
+
+class _SizeJob(QThread):
+    """:func:`kipi.loop.solver.estimate_size` off the UI thread. A job has no parent and
+    is held in :data:`_JOBS` until it has finished: the panel may go first. Finished
+    jobs are dropped in the UI thread, when the next starts (a thread must not drop the
+    last reference to itself)."""
+    done = Signal(int, object, str)
+
+    def __init__(self, snap, setup, gen: int):
+        super().__init__(None)
+        self.snap, self.setup, self.gen = snap, setup, gen
+        for job in [j for j in _JOBS if j.isFinished()]:
+            _JOBS.discard(job)
+        _JOBS.add(self)
+
+    def run(self):
+        from kipi.loop.solver import LoopError, estimate_size
+        try:
+            self.done.emit(self.gen, estimate_size(self.snap, self.setup), "")
+        except LoopError:
+            self.done.emit(self.gen, None, "")  # the preview and the solve say why
+        except Exception as e:  # noqa: BLE001 - an estimate must never break the panel
+            self.done.emit(self.gen, None, f"could not be worked out ({type(e).__name__})")
 
 
 class LoopProbeEditor(_Editor):
@@ -173,6 +210,18 @@ class LoopPanel(QWidget, PartSelection):
         self.lbl_errors.setWordWrap(True)
         self.lbl_errors.setStyleSheet("color: #ff8080;")
         lay.addWidget(self.lbl_errors)
+        self.lbl_size = QLabel(self)
+        self.lbl_size.setWordWrap(True)
+        self.lbl_size.setToolTip("The size of the bar model the solve would build: its bars and "
+                                 "mesh currents, the memory it needs against the memory free "
+                                 "now, and a rough time. Worked out a moment after each change.")
+        lay.addWidget(self.lbl_size)
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(SIZE_DELAY_MS)
+        self._size_timer.timeout.connect(self._estimate_size)
+        self._size_job: Optional["_SizeJob"] = None
+        self._size_gen = 0
         row = QHBoxLayout()
         self.btn_solve = QPushButton("Solve loop", self)
         self.btn_solve.setStyleSheet("font-weight: bold; padding: 6px;")
@@ -545,6 +594,34 @@ class LoopPanel(QWidget, PartSelection):
         errors = validate_loop(self.setup)
         self.lbl_errors.setText("\n".join(f"• {e}" for e in errors))
         self.btn_solve.setEnabled(not errors)
+        self._size_gen += 1                     # a size worked out before is stale now
+        if errors or self.snapshot is None or self.setup.loop.engine == "pypeec":
+            self._size_timer.stop()
+            self.lbl_size.setText("")
+        else:
+            self._size_timer.start()
+
+    def _estimate_size(self):
+        """The model's size, worked out in a thread on a copy of the setup."""
+        if self._size_job is not None and self._size_job.isRunning():
+            self._size_timer.start()            # one at a time: try again shortly
+            return
+        self.lbl_size.setStyleSheet("color: #999;")
+        self.lbl_size.setText("Model size: working it out…")
+        job = _SizeJob(self.snapshot, copy.deepcopy(self.setup), self._size_gen)
+        job.done.connect(self._show_size)
+        self._size_job = job
+        job.start()
+
+    def _show_size(self, gen: int, est, error: str):
+        if gen != self._size_gen:
+            return                              # the setup changed meanwhile
+        if est is None:
+            self.lbl_size.setText(f"Model size: {error}" if error else "")
+            self.lbl_size.setStyleSheet("color: #999;")
+            return
+        self.lbl_size.setText(f"Model size: {est.text()}")
+        self.lbl_size.setStyleSheet("" if est.fits else "color: #ff8080;")
 
     def set_busy(self, busy: bool, queued: bool = False):
         self.btn_solve.setEnabled(not busy and not self.lbl_errors.text())

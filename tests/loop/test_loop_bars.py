@@ -180,3 +180,42 @@ def test_a_track_on_half_a_cell_keeps_its_width():
         z = pp.circuit(out, [], [port])[0].z[0, 0]
         r_dc = pp.RHO_CU * 9.2e-3 / (0.3e-3 * 35e-6)
         assert z.real == pytest.approx(r_dc, rel=0.08), y0
+
+
+def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch):
+    """With room on the disk the mesh matrix is a file (the memory check counts only the
+    factors then); without, it is in memory. The impedances are the same, and the file
+    is gone afterwards."""
+    import sys
+    from pathlib import Path
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "helpers")]
+    from noise_boards import buck_board
+    from test_loop_peec import _buck_loop
+
+    from kipi.loop import peec as pp
+    from kipi.loop.bars import solve as bs
+    from kipi.loop.solver import build_mesh, estimate_size
+    snap = buck_board()
+    setup = _buck_loop(snap)
+    mesh, plan, _model = build_mesh(snap, setup)
+    net_of = {t: next(iter({p.net for p in pp._pads(snap, t)})) for t in plan.terminals}
+    made = []
+    real = bs._Scratch.__init__
+
+    def spy(self):
+        real(self)
+        made.append(self.folder)
+    monkeypatch.setattr(bs._Scratch, "__init__", spy)
+    z = {}
+    for room in (1e15, 0.0):
+        monkeypatch.setattr(bs, "_disk_free", lambda room=room: room)
+        z[room] = bs.solve(mesh, plan.terminals, net_of, [1e5, 1e8])[2]
+    assert len(made) == 1 and not made[0].exists()
+    for f in (1e5, 1e8):
+        assert np.allclose(z[1e15][f], z[0.0][f], rtol=1e-9, atol=0)
+    est = estimate_size(snap, setup)
+    pm, _first, _count = bs._positions(mesh)
+    assert est.bars == len(mesh.r) and est.mesh_currents == bs.mesh_count(pm)
+    assert est.need > 0 and "bars" in est.text()
+    setup.loop.engine = "pypeec"
+    assert estimate_size(snap, setup) is None

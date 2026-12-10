@@ -17,7 +17,10 @@ so the rest of Loop mode (closing the loop through its parts, the fields) takes 
 from __future__ import annotations
 
 import dataclasses
+import shutil
+import tempfile
 import time
+from pathlib import Path
 from typing import Dict, Optional, Sequence
 
 import numpy as np
@@ -94,6 +97,9 @@ def _path(u: int, v: int, parent, pbar, depth, mesh: BarMesh) -> Dict[int, float
 DOUBLE_SHARE = 0.5
 #: The memory the threads that form Mᵀ L M may take for their row blocks, together.
 MESH_TEMP_BYTES = 512 * 2**20
+# Rows of inductances folded into the mesh matrix at a time: the update of a block is
+# (loops through its rows, mesh currents), a few dozen MB at this.
+FOLD_ROWS = 64
 #: Refinement steps at most, and the residual they stop at.
 REFINE_STEPS = 20
 REFINE_TOL = 1e-10
@@ -196,14 +202,15 @@ def _mesh_inductance(M: sp.csc_matrix, blocks, workers: int,
     return out
 
 
-def _symmetrize(A: np.ndarray, step: int = 1024) -> None:
-    """A ← (A + Aᵀ) / 2 in place, tile by tile (no full-size temporaries)."""
+def _symmetrize(A: np.ndarray, step: int = 1024, add: bool = False) -> None:
+    """A ← (A + Aᵀ) / 2 in place (``add``: A + Aᵀ), tile by tile (no full-size
+    temporaries)."""
     n = len(A)
     for i0 in range(0, n, step):
         for j0 in range(i0, n, step):
             a = A[i0:i0 + step, j0:j0 + step]
             b = A[j0:j0 + step, i0:i0 + step]
-            avg = (a + b.T) / 2
+            avg = (a + b.T) if add else (a + b.T) / 2
             a[...] = avg
             b[...] = avg.T
 
@@ -251,34 +258,73 @@ class _Dense:
         return x
 
 
-# The peak memory over the dense matrices _check_memory counts.
-MEMORY_OVERHEAD = 1.3
+# The peak memory over the dense matrices memory_need counts, and on top of it (the
+# worker processes, numpy's own); measured with tools/loop_bench.py.
+MEMORY_OVERHEAD = 1.15
+MEMORY_BASE = 1.5 * 2**30
 
 
-def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> None:
-    """Refuse a model whose dense matrices would not fit in the memory free: the
-    inductances per axis (three times over for sliced bars: the expansion's terms), the
-    mesh matrix and its factors (in single precision at the least)."""
-    from kipi.core.memory import free_memory
-    free = free_memory()
-    if free is None:
-        return
+def mesh_count(mesh: BarMesh) -> int:
+    """The number of mesh currents (loops) of ``mesh``: bars less nodes plus pieces."""
+    n = mesh.n_nodes
+    g = sp.coo_matrix((np.ones(len(mesh.a)), (mesh.a, mesh.b)), shape=(n, n))
+    used = np.zeros(n, bool)
+    used[mesh.a] = used[mesh.b] = True
+    pieces = connected_components(g, directed=False)[1]
+    return int(len(mesh.a) - used.sum() + len(np.unique(pieces[used])))
+
+
+# Rough timings of this solve on a 24-thread desktop (a 53 000-bar loop, 25 000 mesh
+# currents: 53 s for the mesh matrix, 17 s a frequency for the factors): the mesh
+# matrix by pairs of bars, the factors by the cube of the mesh currents.
+SECONDS_PER_PAIR = 3.8e-8
+SECONDS_PER_CUBE = 1.1e-12
+
+
+def solve_seconds(pm: BarMesh, m: int, n_freqs: int) -> float:
+    """A rough time for the solve of ``pm`` (bars through the whole foil)."""
+    pairs = sum(float((pm.axis == a).sum()) ** 2 for a in (0, 1, 2))
+    return SECONDS_PER_PAIR * pairs + SECONDS_PER_CUBE * float(m) ** 3 * max(1, n_freqs)
+
+
+def memory_need(pm: BarMesh, count: np.ndarray, m: int):
+    """The memory (bytes) the solve of position mesh ``pm`` with ``m`` mesh currents
+    needs, and whether its mesh matrix goes in a file. Unsliced, the inductances are
+    folded into the mesh matrix block by block as they come, so only the mesh matrix
+    and its factors (single precision) count, and the mesh matrix goes in a file when
+    the disk has room for it. Sliced, the inductances per axis are whole, three times
+    over (the expansion's terms), with the mesh matrix and its factors."""
     sizes = [8.0 * int((pm.axis == a).sum()) ** 2 for a in (0, 1, 2)]
+    on_disk = False
     if (count == 1).all():
-        # one axis's inductances at a time, folded into the mesh matrix as they come;
-        # then the mesh matrix and its factors
-        need = max(max(sizes) + 8.0 * m * m, 16.0 * m * m)
+        on_disk = _disk_free() > 1.2 * 8.0 * m * m
+        need = 8.0 * m * m if on_disk else 16.0 * m * m
     else:
         need = 3 * sum(sizes) + 16.0 * m * m
-    # The worker processes' blocks and the products' temporaries come on top: measured at
-    # 1.2 times the matrices on a 52 000-bar board. Past the memory free, Windows pages
-    # to disk and the solve crawls rather than fails.
-    need *= MEMORY_OVERHEAD
-    if need > 0.9 * free:
+    # The products' temporaries and the processes' own memory come on top.
+    return need * MEMORY_OVERHEAD + MEMORY_BASE, on_disk
+
+
+def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> bool:
+    """Refuse a model that would not fit in the memory free (past it, Windows pages to
+    disk and the solve crawls rather than fails); True if the mesh matrix goes in a
+    file (see :func:`memory_need`)."""
+    from kipi.core.memory import free_memory
+    need, on_disk = memory_need(pm, count, m)
+    free = free_memory()
+    if free is not None and need > 0.9 * free:
         from kipi.loop.bars.mesh import MeshError
         raise MeshError(f"The bar model needs about {need / 2**30:.1f} GB and "
                         f"{free / 2**30:.1f} GB is free: make the finest cell coarser, the "
                         "copper around the pads smaller, or use fewer layers")
+    return on_disk
+
+
+def _disk_free() -> float:
+    try:
+        return float(shutil.disk_usage(_scratch_dir()).free)
+    except OSError:
+        return 0.0
 
 
 def _double_fits(m: int) -> bool:
@@ -296,16 +342,21 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
     if log:
         log(f"  {len(mesh.r)} bars ({len(pm.r)} through the foil), {M.shape[1]} mesh "
             f"currents, {len(ports)} port(s)")
-    _check_memory(pm, count, M.shape[1])
+    on_disk = _check_memory(pm, count, M.shape[1])
     t0 = time.perf_counter()
     ex = ind.pool(len(mesh.r))
     keep: list = []
+    scratch = _Scratch() if on_disk else None
     try:
         if (count == 1).all():
-            MtLM, LIp = _direct_inductance(pm, M, Ip, ex, progress)
+            MtLM, LIp = _direct_inductance(pm, M, Ip, ex, progress, scratch)
             if log:
                 log(f"  partial inductances and mesh matrix in {time.perf_counter() - t0:.1f} s"
-                    + (f" on {ex._max_workers} processes" if ex is not None else ""))
+                    + (f" on {ex._max_workers} processes" if ex is not None else "")
+                    + (", the mesh matrix in a file" if scratch is not None else ""))
+            if ex is not None:              # idle workers hold memory the factors need
+                ex.shutdown(wait=True)
+                ex = None
             return (refs, ports) + _direct(pm, M, Ip, MtLM, LIp, freqs, log, progress)
         blocks = _inductance(pm, ex, keep, progress)
         if log:
@@ -317,32 +368,104 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
         if ex is not None:
             ex.shutdown(wait=False, cancel_futures=True)
         ind.release(keep)
+        if scratch is not None:
+            scratch.close()
 
 
-def _direct_inductance(mesh: BarMesh, M, Ip, ex, progress):
-    """Mᵀ L M and L I_p, one axis's inductances at a time: each folded in and freed
-    before the next is built, so only the largest of them is ever held."""
+class _Scratch:
+    """Matrices in files rather than in memory: the system maps their pages in as they
+    are read and writes them back, not to the page file, when memory runs short. The
+    mesh matrix is read once a frequency to fill the factors and once a refinement step,
+    each time from start to end, which a file serves well; the factors, read all over,
+    stay in memory."""
+
+    def __init__(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="kipi-bars-", dir=_scratch_dir()))
+        self.arrays: list = []
+
+    def zeros(self, shape, dtype=np.float64) -> np.ndarray:
+        path = self.folder / f"m{len(self.arrays)}.bin"
+        a = np.memmap(path, dtype=dtype, mode="w+", shape=shape)   # zero-filled
+        self.arrays.append(a)
+        return a
+
+    def close(self) -> None:
+        import gc
+        for a in self.arrays:
+            mm = getattr(a, "_mmap", None)
+            if mm is not None:
+                try:
+                    mm.close()
+                except (BufferError, ValueError):      # still viewed: freed at exit
+                    pass
+        self.arrays.clear()
+        gc.collect()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def _scratch_dir() -> str:
+    d = Path(tempfile.gettempdir()) / "kipi"
+    d.mkdir(parents=True, exist_ok=True)
+    return str(d)
+
+
+def _direct_inductance(mesh: BarMesh, M, Ip, ex, progress, scratch=None):
+    """Mᵀ L M and L I_p, built from the partial inductances' row blocks as they come
+    from the workers: no axis's inductance matrix is ever whole in memory. With
+    ``scratch``, Mᵀ L M is in a file."""
     m = M.shape[1]
-    MtLM = None              # made once the first inductances are: Windows maps a large
-    LIp = np.zeros(Ip.shape)  # shared matrix more readily with less memory committed
+    MtLM = scratch.zeros((m, m)) if scratch is not None else np.zeros((m, m))
+    LIp = np.zeros(Ip.shape)
     for axis in (0, 1, 2):
         idx = np.nonzero(mesh.axis == axis)[0]
-        if not len(idx):
-            continue
-        keep: list = []
-        try:
-            L = ind.matrix(mesh.bars[idx], axis, ex=ex, keep=keep, progress=progress)
-            LIp[idx] = _rmul(L, Ip[idx])
-            if MtLM is None:
-                MtLM = np.zeros((m, m))
-            _mesh_inductance(M, [(idx, L)], _threads(), out=MtLM)
-            del L
-        finally:
-            ind.release(keep)
-    if MtLM is None:
-        MtLM = np.zeros((m, m))
-    _symmetrize(MtLM)
+        if len(idx):
+            _fold_axis(mesh.bars[idx], axis, M[idx].tocsr(), Ip[idx], MtLM, LIp, idx, ex,
+                       progress)
+    _symmetrize(MtLM, add=True)
     return MtLM, LIp
+
+
+def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarray,
+               LIp: np.ndarray, idx: np.ndarray, ex, progress) -> None:
+    """Add one axis's share to H, half of Mᵀ L M (H + Hᵀ is the whole: each row block's
+    square on the diagonal counts half), and to L I_p, block by block on threads."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    Mt = Ma.T.tocsc()                                   # (m, n_a): columns are bars
+    lock = threading.Lock()
+    threads = max(1, _threads())
+    room = threading.Semaphore(2 * threads)             # blocks waiting or in work
+
+    def fold(i0, i1, blk):
+        try:
+            k = i1 - i0
+            a = blk @ Ipa[i0:]
+            b = blk[:, k:].T @ Ipa[i0:i1]
+            blk[:, :k] *= 0.5
+            T = np.asarray(Mt[:, i0:] @ blk.T)           # (m, k): (blk M_a[i0:])ᵀ
+            MR = Mt[:, i0:i1].tocsr()                  # (m, k): the loops through rows
+            rows = np.nonzero(np.diff(MR.indptr))[0]
+            X = np.asarray(MR[rows] @ T.T) if len(rows) else None
+            with lock:
+                LIp[idx[i0:i1]] += a
+                LIp[idx[i1:]] += b
+                if X is not None:
+                    H[rows] += X
+        finally:
+            room.release()
+
+    with ThreadPoolExecutor(threads) as pool:
+        futs = []
+        for i0, i1, blk in ind.upper_blocks(bars, axis, ex=ex, progress=progress,
+                                            max_rows=FOLD_ROWS):
+            room.acquire()
+            futs.append(pool.submit(fold, i0, i1, blk))
+            if len(futs) > 4 * threads:                 # errors surface as they come
+                for f in [f for f in futs if f.done()]:
+                    f.result()
+                futs = [f for f in futs if not f.done()]
+        for f in futs:
+            f.result()
 
 
 def _direct(mesh, M, Ip, MtLM, LIp, freqs, log, progress):

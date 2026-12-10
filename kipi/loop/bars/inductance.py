@@ -286,6 +286,47 @@ def matrix(bars: np.ndarray, axis: int, chunk: int = 400_000, ex=None,
     return out
 
 
+def upper_blocks(bars: np.ndarray, axis: int, ex=None, progress=None,
+                 chunk: int = 400_000, window: int = 3, max_rows: int = 0):
+    """The upper triangle of :func:`matrix`'s matrix of ``bars``, as row blocks in no set
+    order: (i0, i1, block), the block being rows i0..i1 against columns i0.. (its own
+    rows' columns first), of ``max_rows`` rows at most if given. On the processes of
+    ``ex`` when given, with ``window`` blocks a process in flight at most: the matrix is
+    never whole in memory."""
+    import concurrent.futures as cf
+    b = along_x(np.asarray(bars, float), axis)
+    n = len(b)
+    todo = [(r0, min(i1, r0 + max_rows) if max_rows else i1)
+            for i0, i1 in _blocks(n, chunk)
+            for r0 in range(i0, i1, max_rows or (i1 - i0))]
+    todo.reverse()
+    if ex is not None and n > 1000:
+        from kipi.core import workers
+        futs: dict = {}
+        limit = window * max(1, ex._max_workers)
+        try:
+            while todo or futs:
+                while todo and len(futs) < limit:
+                    i0, i1 = todo.pop()
+                    futs[ex.submit(_upper, b[i0:i1], b[i0:])] = (i0, i1)
+                (progress or _NULL()).check_cancel()
+                done, _ = cf.wait(futs, timeout=0.2, return_when=cf.FIRST_COMPLETED)
+                for f in done:
+                    block = f.result()
+                    i0, i1 = futs.pop(f)
+                    yield i0, i1, block
+        except workers.POOL_ERRORS:
+            # the pool broke: the blocks not yielded yet are worked out here
+            for f in futs:
+                f.cancel()
+            todo.extend(futs.values())
+    while todo:
+        i0, i1 = todo.pop()
+        if progress is not None:
+            progress.check_cancel()
+        yield i0, i1, _upper(b[i0:i1], b[i0:])
+
+
 def _gathered(ex, n: int, b: np.ndarray, cols: np.ndarray, blocks, full: bool, progress):
     """:func:`matrix`'s blocks on the processes of ``ex``, returned to this one and
     copied in; None if the pool fails."""

@@ -298,18 +298,24 @@ def plan_loop(snap, setup) -> LoopPlan:
                     cut)
 
 
-def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> LoopResult:
-    """Solve the setup's loop: every probe's impedance and the current density."""
-    progress = progress or NULL
+@dataclass
+class CopperModel:
+    """How the copper of a planned loop is modelled: the engine, its finest and largest
+    cells (mm), the other nets in the area and the voxels' height."""
+    bars: bool
+    adaptive: bool
+    cell: float
+    h_max: float
+    others: List[str]
+    dz: float
+    slices: int
+
+
+def copper_model(snap, setup, plan: "LoopPlan") -> CopperModel:
+    """The copper model of ``plan`` (from :func:`plan_loop`), adding notes on its cells to
+    ``plan.notes``."""
     s = setup.loop
-    t_start = time.perf_counter()
-    progress.stage("Loop impedance: setting up")
-    plan = plan_loop(snap, setup)
-    if plan.cut:
-        raise LoopError(plan.notes[-1])
-    probes, parts, terminals, nets, layers, crop, notes = (
-        plan.probes, plan.parts, plan.terminals, plan.nets, plan.layers, plan.crop,
-        plan.notes)
+    nets, layers, crop, notes = plan.nets, plan.layers, plan.crop, plan.notes
     lay = {c.id: c for c in snap.stackup.copper}
     bars = s.engine != "pypeec"
     adaptive = s.engine == "bars"
@@ -363,6 +369,82 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
         cell = new
     t_cu = min(lay[l].thickness_mm for l in layers)
     dz = t_cu / 2 if cell <= 0.15 else t_cu
+    return CopperModel(bars, adaptive, cell, h_max, others, dz, max(1, int(s.slices)))
+
+
+def build_mesh(snap, setup, plan: Optional["LoopPlan"] = None):
+    """The bar mesh a solve of ``setup``'s loop would build (for the size estimate and
+    the benchmarks), with its plan and copper model: (mesh, plan, model)."""
+    from kipi.loop.bars import mesh as bm
+    plan = plan or plan_loop(snap, setup)
+    model = copper_model(snap, setup, plan)
+    if not model.bars:
+        raise LoopError("Only the bar engines build a bar mesh")
+    mesh = bm.build(snap, plan.nets, model.others, plan.layers, plan.crop, plan.terminals,
+                    model.cell, model.h_max if model.adaptive else model.cell,
+                    slices=model.slices, refine=model.adaptive)
+    return mesh, plan, model
+
+
+@dataclass
+class SizeEstimate:
+    """The size of a bar model before it is solved: its bars and mesh currents, the
+    memory it needs and the memory free (bytes), and a rough time (s)."""
+    bars: int
+    mesh_currents: int
+    need: float
+    free: Optional[float]
+    on_disk: bool
+    seconds: float
+
+    @property
+    def fits(self) -> bool:
+        return self.free is None or self.need <= 0.9 * self.free
+
+    def text(self) -> str:
+        gb = 2.0 ** 30
+        mem = f"{self.need / gb:.1f} GB" + (f" of {self.free / gb:.1f} GB free"
+                                            if self.free is not None else "")
+        t = self.seconds
+        when = (f"about {t:.0f} s" if t < 90 else f"about {t / 60:.0f} min" if t < 5400
+                else f"about {t / 3600:.1f} h")
+        return (f"{self.bars:,} bars, {self.mesh_currents:,} mesh currents: {mem}, "
+                f"{when}" + ("" if self.fits else " - too big to solve"))
+
+
+def estimate_size(snap, setup) -> Optional[SizeEstimate]:
+    """The size of the bar model a solve of ``setup``'s loop would build, without
+    solving it; None for the voxel engine. Raises LoopError as the solve would."""
+    if setup.loop.engine == "pypeec":
+        return None
+    from kipi.core.memory import free_memory
+    from kipi.loop.bars import solve as bs
+    mesh, _plan, _model = build_mesh(snap, setup)
+    pm, _first, count = bs._positions(mesh)
+    m = bs.mesh_count(pm)
+    need, on_disk = bs.memory_need(pm, count, m)
+    n_freqs = len(solve_freqs(setup.loop.f_start_hz, setup.loop.f_stop_hz,
+                              setup.loop.solves_per_decade))
+    t = bs.solve_seconds(pm, m, n_freqs) * (3.0 if (count > 1).any() else 1.0)
+    return SizeEstimate(int(len(mesh.r)), m, need, free_memory(), on_disk, t)
+
+
+def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> LoopResult:
+    """Solve the setup's loop: every probe's impedance and the current density."""
+    progress = progress or NULL
+    s = setup.loop
+    t_start = time.perf_counter()
+    progress.stage("Loop impedance: setting up")
+    plan = plan_loop(snap, setup)
+    if plan.cut:
+        raise LoopError(plan.notes[-1])
+    probes, parts, terminals, nets, layers, crop, notes = (
+        plan.probes, plan.parts, plan.terminals, plan.nets, plan.layers, plan.crop,
+        plan.notes)
+    lay = {c.id: c for c in snap.stackup.copper}
+    model = copper_model(snap, setup, plan)
+    bars, adaptive, cell, h_max, others, dz = (model.bars, model.adaptive, model.cell,
+                                               model.h_max, model.others, model.dz)
     solved = solve_freqs(s.f_start_hz, s.f_stop_hz, s.solves_per_decade)
     sweep = solve_freqs(s.f_start_hz, s.f_stop_hz, s.points_per_decade)
     for n in notes:

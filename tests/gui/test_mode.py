@@ -135,3 +135,28 @@ def test_the_loop_area_edges_are_set_in_the_peec_tab(window):
     lp.btn_edges.click()
     assert lp.setup.loop.extend_mm == [0.0, 0.0, 0.0, 0.0]
     assert [sp.value() for sp in lp.spin_edges] == [0.0] * 4
+
+
+def test_the_loop_panel_shows_the_model_size(app, no_3d, monkeypatch):
+    """A moment after the setup changes, the size of the bar model: its bars, the memory
+    it needs and the memory free. (The job runs here in this thread: a test that spins
+    the event loop would also run what earlier tests left queued.)"""
+    import sys
+    from pathlib import Path
+
+    from kipi.loop.gui import panel as lpanel
+    helpers = Path(__file__).resolve().parents[1] / "helpers"
+    sys.path[:0] = [str(helpers), str(helpers.parent / "loop")]
+    from noise_boards import buck_board
+    from test_loop_peec import _buck_loop
+    monkeypatch.setattr(lpanel._SizeJob, "start", lambda self: self.run())
+    snap = buck_board()
+    lp = lpanel.LoopPanel()
+    lp.set_board(snap, _buck_loop(snap))
+    lp.set_nets(["VIN", "SW", "GND"])
+    assert lp._size_timer.isActive()
+    lp._size_timer.stop()
+    lp._estimate_size()
+    assert "bars" in lp.lbl_size.text() and "GB" in lp.lbl_size.text()
+    lp.cmb_engine.setCurrentIndex(lp.cmb_engine.findData("pypeec"))
+    assert lp.lbl_size.text() == "" and not lp._size_timer.isActive()
