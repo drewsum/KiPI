@@ -982,10 +982,13 @@ def extract(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[i
     stats = {"voxels": int(mesh.cells), "bars": int(len(mesh.r)), "t_mesh": t_mesh,
              "t_solve": t_solve, "dropped_pieces": 0, "idle": 0,
              "engine": "bars", "h_fine": mesh.h_fine_mm}
+    # The grid the current density is drawn on: the finest cell, which narrow tracks can
+    # make finer than h_fine (and not by a power of two); every cell is a whole number of
+    # them, so the maps have no empty rows or columns between cells.
+    h = float(mesh.cell_size.min()) if len(mesh.cell_size) else mesh.h_fine_mm
     return pp.Board(list(freqs), list(terminals), net_of, refs, ports, Z, J, centre,
                     mesh.cell_layer.copy(), {l: lay[l].name for l in layers},
-                    (mesh.h_fine_mm, mesh.h_fine_mm, mesh.h_fine_mm), pad_polys, stats,
-                    size=mesh.cell_size.copy())
+                    (h, h, h), pad_polys, stats, size=mesh.cell_size.copy())
 
 
 def shapely_box(crop):

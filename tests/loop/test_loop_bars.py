@@ -182,6 +182,32 @@ def test_a_track_on_half_a_cell_keeps_its_width():
         assert z.real == pytest.approx(r_dc, rel=0.08), y0
 
 
+
+def test_the_current_density_map_covers_all_the_copper():
+    """A narrow track makes the finest cells finer than the rest's, and not by a power
+    of two (0.1 against 0.15 mm): the map's grid follows the finest cell, so no row or
+    column of it between the 0.2 mm cells is left empty over the copper."""
+    from kipi.loop import fields as lf
+    b = mb.Board("plate", mb.stackup())
+    plate = box(0, 0, 6, 3)
+    b.zone("GND", mb.F, plate)
+    b.track("GND", mb.F, 0.2, (6.0, 1.5), (9.0, 1.5))
+    b.pad("P", "1", "GND", box(0, 1, 0.5, 2), layers=(mb.F,))
+    b.pad("P", "2", "GND", box(8.5, 1.4, 9.0, 1.6), layers=(mb.F,))
+    port = pp.Port(pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",)))
+    snap = b.snapshot()
+    out = bs.extract(snap, ["GND"], [], [mb.F], (-0.5, -0.5, 9.5, 3.5),
+                     [port.plus, port.minus], [1e6], 0.15, 0.2, refs={"GND": port.minus})
+    assert set(np.round(out.size, 6)) == {0.1, 0.2}
+    res = pp.circuit(out, [], [port])
+    m = lf.maps(out, res, ["P"], {c.id: (c.z_bottom_mm, c.z_top_mm)
+                                  for c in snap.stackup.copper})[0]
+    ix, iy = np.meshgrid(np.arange(m.nx), np.arange(m.ny))
+    x, y = m.x0 + ix.ravel() * m.d, m.y0 + iy.ravel() * m.d
+    inside = (x > 0.5) & (x < 5.5) & (y > 0.5) & (y < 2.5)        # well inside the plate
+    assert inside.sum() > 100
+    assert np.isfinite(m.magnitude[inside]).all()
+
 def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch, tmp_path):
     """With room on the disk the mesh matrix is a file (the memory check counts only the
     factors then); without, it is in memory. The impedances are the same, and the file
