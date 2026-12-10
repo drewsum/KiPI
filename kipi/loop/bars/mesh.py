@@ -181,6 +181,31 @@ def _narrow_tracks(snap, nets: Sequence[str], layers: Sequence[int], crop_poly,
     return out
 
 
+# A bar cut back to a pad's outline keeps this share of its width as its length at least.
+MIN_LENGTH_SHARE = 0.05
+
+
+def _to_outline(p, q, axis: int, pad, w: float):
+    """``p`` (inside ``pad``) moved along ``axis`` towards ``q`` to where the segment
+    leaves the pad; ``p`` itself if it is not inside, and no closer to ``q`` than
+    :data:`MIN_LENGTH_SHARE` of ``w``."""
+    if not pad.contains(shapely.Point(p)):
+        return p
+    out = shapely.LineString([p, q]).difference(pad)
+    parts = [g for g in getattr(out, "geoms", [out]) if not g.is_empty]
+    part = next((g for g in parts if g.distance(shapely.Point(q)) < 1e-9), None)
+    if part is None:                                  # q in the pad too
+        edge = q[axis]
+    else:
+        cs = [c[axis] for c in part.coords]
+        edge = min(cs) if p[axis] < q[axis] else max(cs)
+    room = abs(q[axis] - p[axis])
+    step = min(abs(edge - p[axis]), max(0.0, room - MIN_LENGTH_SHARE * w))
+    moved = list(p)
+    moved[axis] = p[axis] + math.copysign(step, q[axis] - p[axis])
+    return tuple(moved)
+
+
 def _owners(geoms, centres: np.ndarray, size: float) -> np.ndarray:
     """The net (index into ``geoms``) of each square cell of side ``size`` round
     ``centres`` (mm): the one whose copper covers most of it; -1 where none covers a
@@ -358,6 +383,7 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
             i = parent[i]
         return i
     term_any: Dict[pp.Terminal, int] = {}
+    term_pads: Dict[pp.Terminal, Dict[int, list]] = {}
     for t in terminals:
         pads = pp._pads(snap, t)
         members = []
@@ -366,6 +392,7 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
                 if l not in trees:
                     continue
                 g = shapely.union_all([poly_to_shapely(q) for q in ps])
+                term_pads.setdefault(t, {}).setdefault(l, []).append(g)
                 qt = trees[l]
                 for lv in range(levels + 1):
                     for i, j in qt.leaves[lv]:
@@ -385,6 +412,14 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
         for m in members[1:]:
             parent[find(m)] = find(members[0])
         term_any[t] = members[0]
+    # Each terminal's pads by layer, by the node they are merged into: the bars out of
+    # them start at the pads' outline (see seg).
+    pad_of: Dict[int, Dict[int, object]] = {}
+    for t, by_layer in term_pads.items():
+        for l, gs in by_layer.items():
+            g = shapely.union_all(gs)
+            shapely.prepare(g)
+            pad_of.setdefault(find(term_any[t]), {})[l] = g
 
     # Bars between face neighbours of one net and layer.
     rows, ax, rr, na, nb, bl, bn = [], [], [], [], [], [], []
@@ -412,7 +447,16 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
 
     def seg(p, q, axis, n_p, n_q, layer, w, zb, t):
         """A bar of width ``w`` (mm) from point ``p`` (node ``n_p``) to ``q`` (``n_q``)
-        along ``axis``, current from the lower coordinate to the higher."""
+        along ``axis``, current from the lower coordinate to the higher. An end in a
+        terminal's pad moves to the pad's outline: the pad is one node, at one potential
+        all over, and the bar from a cell centre inside it would put its edge half a cell
+        in (the coarser the cells, the smaller the pad and the larger the inductance)."""
+        g = pad_of.get(find(n_p), {}).get(layer)
+        if g is not None:
+            p = _to_outline(p, q, axis, g, w)
+        g = pad_of.get(find(n_q), {}).get(layer)
+        if g is not None:
+            q = _to_outline(q, p, axis, g, w)
         lo, hi = sorted((p[axis], q[axis]))
         length = hi - lo
         if axis == 0:

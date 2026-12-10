@@ -97,14 +97,14 @@ def _plate(rotated: bool):
 @pytest.mark.parametrize("rotated", [False, True])
 def test_a_plate_is_one_bar(rotated):
     """A plate between pads across its ends: the bar formula's partial inductance and
-    the foil's resistance, either way round the board (pads cost the cells they cover)."""
+    the foil's resistance between the pads' inner edges, either way round the board."""
     snap, crop = _plate(rotated)
     port = pp.Port(pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",)))
     b = bs.extract(snap, ["GND"], [], [mb.F], crop, [port.plus, port.minus], [1e3], 0.25,
                    0.25, refs={"GND": port.minus})
     z = pp.circuit(b, [], [port])[0].z[0, 0]
     t = snap.stackup.copper[0].thickness_mm * MM
-    run = 9.25 * MM                      # between the pads' innermost cell centres
+    run = 9.0 * MM                       # between the pads' inner edges
     bar = np.array([0, 0, 0, run, 2 * MM, t])
     assert z.imag / (2 * math.pi * 1e3) == pytest.approx(ind.exact(bar, bar), rel=0.02)
     assert z.real == pytest.approx(pp.RHO_CU * run / (2 * MM * t), rel=0.03)
@@ -219,3 +219,22 @@ def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch):
     assert est.need > 0 and "bars" in est.text()
     setup.loop.engine = "pypeec"
     assert estimate_size(snap, setup) is None
+
+
+def test_the_pads_outline_not_the_cells_sets_where_the_current_starts():
+    """A pad is one node at one potential: the bars out of it start at its outline, not
+    at the cell centres inside it, so coarse and fine cells give the same plate."""
+    L, W, pw = 10.0, 2.0, 0.65                    # pad edges off the cells' grid
+    b = mb.Board("plate", mb.stackup())
+    b.zone("GND", mb.F, box(0, 0, L, W))
+    b.pad("P", "1", "GND", box(0, 0, pw, W), layers=(mb.F,))
+    b.pad("P", "2", "GND", box(L - pw, 0, L, W), layers=(mb.F,))
+    snap = b.snapshot()
+    port = pp.Port(pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",)))
+    z = []
+    for h in (0.5, 0.125):
+        r = bs.extract(snap, ["GND"], [], [mb.F], (-0.5, -0.5, L + 0.5, W + 0.5),
+                       [port.plus, port.minus], [1e3], h, h, refs={"GND": port.minus})
+        z.append(pp.circuit(r, [], [port])[0].z[0, 0])
+    assert z[0].imag == pytest.approx(z[1].imag, rel=0.01)
+    assert z[0].real == pytest.approx(z[1].real, rel=0.01)
