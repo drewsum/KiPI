@@ -182,7 +182,7 @@ def test_a_track_on_half_a_cell_keeps_its_width():
         assert z.real == pytest.approx(r_dc, rel=0.08), y0
 
 
-def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch):
+def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch, tmp_path):
     """With room on the disk the mesh matrix is a file (the memory check counts only the
     factors then); without, it is in memory. The impedances are the same, and the file
     is gone afterwards."""
@@ -206,6 +206,7 @@ def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch):
         real(self)
         made.append(self.folder)
     monkeypatch.setattr(bs._Scratch, "__init__", spy)
+    monkeypatch.setattr(bs, "_scratch_dir", lambda: str(tmp_path))
     z = {}
     for room in (1e15, 0.0):
         monkeypatch.setattr(bs, "_disk_free", lambda room=room: room)
@@ -220,6 +221,47 @@ def test_the_mesh_matrix_in_a_file_gives_the_same_impedances(monkeypatch):
     setup.loop.engine = "pypeec"
     assert estimate_size(snap, setup) is None
 
+
+
+
+def test_a_failed_solve_deletes_its_file_too(monkeypatch, tmp_path):
+    """A solve that fails with the mesh matrix in a file (no room left on the disk, a
+    stop) deletes that file all the same, though the failed calls still view it."""
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "helpers")]
+    from noise_boards import buck_board
+    from test_loop_peec import _buck_loop
+
+    from kipi.loop.solver import build_mesh
+    snap = buck_board()
+    mesh, plan, _model = build_mesh(snap, _buck_loop(snap))
+    net_of = {t: next(iter({p.net for p in pp._pads(snap, t)})) for t in plan.terminals}
+    monkeypatch.setattr(bs, "_scratch_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(bs, "_disk_free", lambda: 1e15)
+
+    def fails(mesh, M, Ip, MtLM, LIp, freqs, log, progress):
+        rows = MtLM[: len(MtLM) // 2]       # a view of the file, as the factor takes
+        raise OSError(28, "No space left on device", rows.shape)
+    monkeypatch.setattr(bs, "_direct", fails)
+    with pytest.raises(OSError):
+        bs.solve(mesh, plan.terminals, net_of, [1e5])
+    assert not list(tmp_path.glob("kipi-bars-*"))
+
+def test_a_new_solve_deletes_the_scratch_earlier_ones_left(monkeypatch, tmp_path):
+    """A process that died in a solve leaves its mesh matrix's file behind: the next
+    solve deletes the old folders, not one a solve running now may still be writing."""
+    import os
+    import time
+    monkeypatch.setattr(bs, "_scratch_dir", lambda: str(tmp_path))
+    old, young = tmp_path / "kipi-bars-old", tmp_path / "kipi-bars-young"
+    for d in (old, young):
+        d.mkdir()
+        (d / "m0.bin").write_bytes(b"0" * 16)
+    past = time.time() - 2 * bs.STALE_SCRATCH_S
+    os.utime(old, (past, past))
+    other = tmp_path / "kipi-20261210.log"
+    other.write_text("kept")
+    bs._sweep_scratch(tmp_path)
+    assert not old.exists() and young.exists() and other.exists()
 
 def test_the_pads_outline_not_the_cells_sets_where_the_current_starts():
     """A pad is one node at one potential: the bars out of it start at its outline, not

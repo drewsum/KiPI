@@ -468,6 +468,7 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
         log(f"  {len(mesh.r)} bars ({len(pm.r)} through the foil), {M.shape[1]} mesh "
             f"currents, {len(ports)} port(s)")
     on_disk = _check_memory(pm, count, M.shape[1], Ip.shape[1])
+    _sweep_scratch(Path(_scratch_dir()))
     t0 = time.perf_counter()
     ex = ind.pool(len(mesh.r))
     keep: list = []
@@ -526,6 +527,24 @@ class _Scratch:
         self.arrays.clear()
         gc.collect()
         shutil.rmtree(self.folder, ignore_errors=True)
+
+
+#: A scratch folder older than this (s) is taken for one a solve left behind.
+STALE_SCRATCH_S = 600.0
+
+
+def _sweep_scratch(folder: Path) -> None:
+    """Delete the scratch folders earlier solves left behind: a process that dies in
+    a solve (a crash, closed, killed) never deletes its mesh matrix's file, gigabytes of
+    it. A solve running now keeps its folder: Windows deletes no file still mapped, and
+    elsewhere the mapping outlives the file's name."""
+    now = time.time()
+    for d in folder.glob("kipi-bars-*"):
+        try:
+            if now - d.stat().st_mtime > STALE_SCRATCH_S:
+                shutil.rmtree(d)
+        except OSError:
+            pass
 
 
 def _scratch_dir() -> str:
