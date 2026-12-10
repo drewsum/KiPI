@@ -97,12 +97,19 @@ def _path(u: int, v: int, parent, pbar, depth, mesh: BarMesh) -> Dict[int, float
 DOUBLE_SHARE = 0.5
 #: The memory the threads that form Mᵀ L M may take for their row blocks, together.
 MESH_TEMP_BYTES = 512 * 2**20
-# Rows of inductances folded into the mesh matrix at a time: the update of a block is
-# (loops through its rows, mesh currents), a few dozen MB at this.
+# Rows of inductances folded into the mesh matrix at a time, the columns of the mesh
+# matrix updated at a time, and the threads that fold: their temporaries stay well
+# below the factor's memory.
 FOLD_ROWS = 64
+FOLD_COLS = 4096
+FOLD_THREADS = 8
 #: Refinement steps at most, and the residual they stop at.
 REFINE_STEPS = 20
 REFINE_TOL = 1e-10
+#: GMRES steps before a restart, and restarts at most, of the Cholesky-preconditioned
+#: solve (it needs a few dozen steps in all).
+GMRES_STEPS = 40
+GMRES_RESTARTS = 4
 #: Sliced bars: the slices of two bars closer than this many finest cells (or
 #: SLICE_NEAR_MM) couple slice by slice; farther apart, as whole bars.
 SLICE_NEAR_CELLS = 5.0
@@ -258,6 +265,107 @@ class _Dense:
         return x
 
 
+class _Cholesky:
+    """The mesh matrix A = W + jωL' of one frequency (W = Mᵀ R M, L' = Mᵀ L M, both
+    real, symmetric and positive definite) solved by flexible GMRES, preconditioned with
+    the Cholesky factor of the real W + ωL' in single precision. The preconditioned
+    matrix's eigenvalues lie between 1 and j, at a distance of at least 1/√2 from 0,
+    whatever the frequency and the mesh: GMRES needs a few dozen steps at most. The
+    factor takes half the memory of A's complex LU and an eighth of its work; the steps
+    run on A itself, in double precision."""
+
+    def __init__(self, MtRM: sp.csr_matrix, MtLM: np.ndarray, w: float):
+        from scipy.linalg import lapack
+        m = MtLM.shape[0]
+        self.MtRM, self.MtLM, self.w = MtRM, MtLM, w
+        H = np.empty((m, m), np.float32, order="F")
+        for c0 in range(0, m, 2048):                      # no full-size temporaries
+            H[:, c0:c0 + 2048] = w * MtLM[:, c0:c0 + 2048]
+        coo = MtRM.tocoo()
+        np.add.at(H, (coo.row, coo.col), coo.data)
+        self.c, info = lapack.spotrf(H, lower=1, overwrite_a=1, clean=0)
+        if info != 0:
+            raise np.linalg.LinAlgError(f"not positive definite (spotrf: {info})")
+        self.steps = 0
+        self.converged = False
+
+    def _pre(self, v: np.ndarray) -> np.ndarray:
+        from scipy.linalg import lapack
+        p = v.shape[1]
+        x, _info = lapack.spotrs(self.c, np.hstack([v.real, v.imag]).astype(np.float32),
+                                 lower=1)
+        return x[:, :p].astype(float) + 1j * x[:, p:].astype(float)
+
+    def _mul(self, v: np.ndarray) -> np.ndarray:
+        return self.MtRM @ v + 1j * self.w * _rmul(self.MtLM, v)
+
+    def solve(self, b: np.ndarray) -> np.ndarray:
+        x = np.zeros(b.shape, complex)
+        n_b = np.linalg.norm(b, axis=0)
+        r = b
+        for _ in range(GMRES_RESTARTS):
+            dx, k = _fgmres(self._mul, self._pre, r, REFINE_TOL * n_b, GMRES_STEPS)
+            x += dx
+            self.steps += k
+            r = b - self._mul(x)
+            if (np.linalg.norm(r, axis=0) <= 1.01 * REFINE_TOL * n_b).all():
+                self.converged = True
+                break
+        return x
+
+
+def _fgmres(mul, pre, b: np.ndarray, tol: np.ndarray, steps: int):
+    """Flexible GMRES on every column of ``b`` at once (a Krylov space each), from zero,
+    with the right preconditioner ``pre``: (solution, steps taken), stopping when every
+    column's residual is within ``tol`` (by column)."""
+    n, p = b.shape
+    beta = np.linalg.norm(b, axis=0)
+    safe = np.where(beta > 0, beta, 1.0)
+    V = np.zeros((steps + 1, n, p), complex)
+    Zs = np.zeros((steps, n, p), complex)
+    V[0] = b / safe
+    H = np.zeros((steps + 1, steps, p), complex)
+    cs = np.zeros((steps, p))
+    sn = np.zeros((steps, p), complex)
+    g = np.zeros((steps + 1, p), complex)
+    g[0] = beta
+    k = 0
+    for j in range(steps):
+        Zs[j] = pre(V[j])
+        w = mul(Zs[j])
+        for _ in range(2):                              # Gram-Schmidt, twice
+            for i in range(j + 1):
+                h = np.einsum("np,np->p", V[i].conj(), w)
+                w -= V[i] * h
+                H[i, j] += h
+        hn = np.linalg.norm(w, axis=0)
+        H[j + 1, j] = hn
+        V[j + 1] = w / np.where(hn > 0, hn, 1.0)
+        for i in range(j):                              # the earlier rotations
+            top = cs[i] * H[i, j] + sn[i] * H[i + 1, j]
+            H[i + 1, j] = -sn[i].conj() * H[i, j] + cs[i] * H[i + 1, j]
+            H[i, j] = top
+        a, c = H[j, j], H[j + 1, j]
+        den = np.sqrt(np.abs(a) ** 2 + np.abs(c) ** 2)
+        den = np.where(den > 0, den, 1.0)
+        mag = np.abs(a)
+        phase = np.where(mag > 0, a / np.where(mag > 0, mag, 1.0), 1.0)
+        cs[j] = mag / den
+        sn[j] = phase * c.conj() / den
+        H[j, j] = phase * den
+        H[j + 1, j] = 0
+        g[j + 1] = -sn[j].conj() * g[j]
+        g[j] = cs[j] * g[j]
+        k = j + 1
+        if (np.abs(g[k]) <= tol).all():
+            break
+    y = np.zeros((k, p), complex)
+    for col in range(p):
+        if beta[col] > 0:
+            y[:, col] = sla.solve_triangular(H[:k, :k, col], g[:k, col])
+    return np.einsum("knp,kp->np", Zs[:k], y), k
+
+
 # The peak memory over the dense matrices memory_need counts, and on top of it (the
 # worker processes, numpy's own); measured with tools/loop_bench.py.
 MEMORY_OVERHEAD = 1.15
@@ -287,30 +395,32 @@ def solve_seconds(pm: BarMesh, m: int, n_freqs: int) -> float:
     return SECONDS_PER_PAIR * pairs + SECONDS_PER_CUBE * float(m) ** 3 * max(1, n_freqs)
 
 
-def memory_need(pm: BarMesh, count: np.ndarray, m: int):
+def memory_need(pm: BarMesh, count: np.ndarray, m: int, ports: int = 1):
     """The memory (bytes) the solve of position mesh ``pm`` with ``m`` mesh currents
-    needs, and whether its mesh matrix goes in a file. Unsliced, the inductances are
-    folded into the mesh matrix block by block as they come, so only the mesh matrix
-    and its factors (single precision) count, and the mesh matrix goes in a file when
-    the disk has room for it. Sliced, the inductances per axis are whole, three times
-    over (the expansion's terms), with the mesh matrix and its factors."""
+    and ``ports`` ports needs, and whether its mesh matrix goes in a file. Unsliced, the
+    inductances are folded into the mesh matrix block by block as they come, so only
+    the mesh matrix (in a file when the disk has room for it), the single-precision
+    Cholesky factor and GMRES's vectors count. Sliced, the inductances per axis are
+    whole, three times over (the expansion's terms), with the mesh matrix and its
+    factors."""
     sizes = [8.0 * int((pm.axis == a).sum()) ** 2 for a in (0, 1, 2)]
     on_disk = False
     if (count == 1).all():
         on_disk = _disk_free() > 1.2 * 8.0 * m * m
-        need = 8.0 * m * m if on_disk else 16.0 * m * m
+        krylov = 2 * (GMRES_STEPS + 1) * 16.0 * m * max(1, ports)
+        need = (4.0 if on_disk else 12.0) * m * m + krylov
     else:
         need = 3 * sum(sizes) + 16.0 * m * m
     # The products' temporaries and the processes' own memory come on top.
     return need * MEMORY_OVERHEAD + MEMORY_BASE, on_disk
 
 
-def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> bool:
+def _check_memory(pm: BarMesh, count: np.ndarray, m: int, ports: int = 1) -> bool:
     """Refuse a model that would not fit in the memory free (past it, Windows pages to
     disk and the solve crawls rather than fails); True if the mesh matrix goes in a
     file (see :func:`memory_need`)."""
     from kipi.core.memory import free_memory
-    need, on_disk = memory_need(pm, count, m)
+    need, on_disk = memory_need(pm, count, m, ports)
     free = free_memory()
     if free is not None and need > 0.9 * free:
         from kipi.loop.bars.mesh import MeshError
@@ -318,6 +428,18 @@ def _check_memory(pm: BarMesh, count: np.ndarray, m: int) -> bool:
                         f"{free / 2**30:.1f} GB is free: make the finest cell coarser, the "
                         "copper around the pads smaller, or use fewer layers")
     return on_disk
+
+
+def _check_lu(m: int, f: float) -> None:
+    """Refuse the LU of an (m, m) mesh matrix that would not fit in the memory free."""
+    from kipi.core.memory import free_memory
+    free = free_memory()
+    need = 8.0 * m * m * MEMORY_OVERHEAD
+    if free is not None and need > 0.9 * free:
+        from kipi.loop.bars.mesh import MeshError
+        raise MeshError(f"At {f:.3g} Hz the iterative solve did not converge, and the "
+                        f"direct one needs about {need / 2**30:.1f} GB with "
+                        f"{free / 2**30:.1f} GB free: make the finest cell coarser")
 
 
 def _disk_free() -> float:
@@ -342,7 +464,7 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
     if log:
         log(f"  {len(mesh.r)} bars ({len(pm.r)} through the foil), {M.shape[1]} mesh "
             f"currents, {len(ports)} port(s)")
-    on_disk = _check_memory(pm, count, M.shape[1])
+    on_disk = _check_memory(pm, count, M.shape[1], Ip.shape[1])
     t0 = time.perf_counter()
     ex = ind.pool(len(mesh.r))
     keep: list = []
@@ -433,8 +555,8 @@ def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarra
     from concurrent.futures import ThreadPoolExecutor
     Mt = Ma.T.tocsc()                                   # (m, n_a): columns are bars
     lock = threading.Lock()
-    threads = max(1, _threads())
-    room = threading.Semaphore(2 * threads)             # blocks waiting or in work
+    threads = max(1, min(_threads(), FOLD_THREADS))
+    room = threading.Semaphore(threads + 2)             # blocks waiting or in work
 
     def fold(i0, i1, blk):
         try:
@@ -445,19 +567,21 @@ def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarra
             T = np.asarray(Mt[:, i0:] @ blk.T)           # (m, k): (blk M_a[i0:])ᵀ
             MR = Mt[:, i0:i1].tocsr()                  # (m, k): the loops through rows
             rows = np.nonzero(np.diff(MR.indptr))[0]
-            X = np.asarray(MR[rows] @ T.T) if len(rows) else None
+            MRr = MR[rows]
             with lock:
                 LIp[idx[i0:i1]] += a
                 LIp[idx[i1:]] += b
-                if X is not None:
-                    H[rows] += X
+            for c0 in range(0, H.shape[1], FOLD_COLS):  # (loops, columns) at a time
+                X = np.asarray(MRr @ T[c0:c0 + FOLD_COLS].T)
+                with lock:
+                    H[rows, c0:c0 + FOLD_COLS] += X
         finally:
             room.release()
 
     with ThreadPoolExecutor(threads) as pool:
         futs = []
         for i0, i1, blk in ind.upper_blocks(bars, axis, ex=ex, progress=progress,
-                                            max_rows=FOLD_ROWS):
+                                            max_rows=FOLD_ROWS, window=2):
             room.acquire()
             futs.append(pool.submit(fold, i0, i1, blk))
             if len(futs) > 4 * threads:                 # errors surface as they come
@@ -469,7 +593,8 @@ def _fold_axis(bars, axis: int, Ma: sp.csr_matrix, Ipa: np.ndarray, H: np.ndarra
 
 
 def _direct(mesh, M, Ip, MtLM, LIp, freqs, log, progress):
-    """Unsliced bars: the mesh matrix factored densely per frequency."""
+    """Unsliced bars: the mesh matrix solved per frequency, by GMRES on the Cholesky
+    factor of its real counterpart (see :class:`_Cholesky`), or else by its LU."""
     t0 = time.perf_counter()
     Mt = M.T.tocsr()
     m, P = M.shape[1], Ip.shape[1]
@@ -483,15 +608,29 @@ def _direct(mesh, M, Ip, MtLM, LIp, freqs, log, progress):
     t0 = time.perf_counter()
     steps: list = []
     doubled: list = []
+    gmres: list = []
     for f in freqs:
         if progress is not None:
             progress.check_cancel()
         w = 2 * np.pi * f
         rhs = -(MtRIp + 1j * w * MtLIp)
         if m:
-            d = _Dense(MtRM, MtLM, w, True)
-            x = d.solve(rhs)
-            steps.append(d.steps)
+            d = None
+            try:
+                d = _Cholesky(MtRM, MtLM, w)
+                x = d.solve(rhs)
+                if d.converged:
+                    gmres.append(d.steps)
+            except np.linalg.LinAlgError:
+                pass
+            if d is None or not d.converged:
+                # the LU of the complex matrix, refined: twice the factor's memory, and
+                # only when the preconditioned solve fails, which it has not been seen to
+                del d
+                _check_lu(m, f)
+                d = _Dense(MtRM, MtLM, w, True)
+                x = d.solve(rhs)
+                steps.append(d.steps)
             if not d.converged:
                 del d
                 if _double_fits(m):
@@ -506,11 +645,13 @@ def _direct(mesh, M, Ip, MtLM, LIp, freqs, log, progress):
         Z[f] = IpRIp + 1j * w * IpLIp - rhs.T @ x
         I[f] = (Ip + M @ x).T
     if log:
-        how = (f"in single precision, refined in {min(steps)}-{max(steps)} steps"
-               if steps else "")
+        how = ", ".join(
+            ([f"{len(gmres)} by GMRES in {min(gmres)}-{max(gmres)} steps"] if gmres else [])
+            + ([f"{len(steps)} by LU in single precision, refined in {min(steps)}-"
+                f"{max(steps)} steps"] if steps else []))
         if doubled:
             how += f", {len(doubled)} again in double precision"
-        log(f"  solved {len(freqs)} frequencies {how} in {time.perf_counter() - t0:.1f} s")
+        log(f"  solved {len(freqs)} frequencies ({how}) in {time.perf_counter() - t0:.1f} s")
     return Z, I
 
 

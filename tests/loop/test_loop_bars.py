@@ -238,3 +238,32 @@ def test_the_pads_outline_not_the_cells_sets_where_the_current_starts():
         z.append(pp.circuit(r, [], [port])[0].z[0, 0])
     assert z[0].imag == pytest.approx(z[1].imag, rel=0.01)
     assert z[0].real == pytest.approx(z[1].real, rel=0.01)
+
+
+def test_the_preconditioned_solve_matches_the_lu_and_falls_back_to_it(monkeypatch):
+    """GMRES on the Cholesky factor of R + ωL gives the LU's impedances from far below
+    to far above the frequency where ωL meets R; where it fails, the LU takes over."""
+    import sys
+    from pathlib import Path
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "helpers")]
+    from noise_boards import buck_board
+    from test_loop_peec import _buck_loop
+
+    from kipi.loop import peec as pp
+    from kipi.loop.solver import build_mesh
+    snap = buck_board()
+    mesh, plan, _model = build_mesh(snap, _buck_loop(snap))
+    net_of = {t: next(iter({p.net for p in pp._pads(snap, t)})) for t in plan.terminals}
+    freqs = [1e3, 1e5, 1e6, 1e8, 1e9]
+    logged = []
+    z = bs.solve(mesh, plan.terminals, net_of, freqs, log=logged.append)[2]
+    assert any("by GMRES" in line and "LU" not in line for line in logged)
+
+    def fail(*_a, **_k):
+        raise np.linalg.LinAlgError("not positive definite")
+    monkeypatch.setattr(bs, "_Cholesky", fail)
+    logged.clear()
+    z_lu = bs.solve(mesh, plan.terminals, net_of, freqs, log=logged.append)[2]
+    assert any("by LU" in line for line in logged)
+    for f in freqs:
+        assert np.abs(z[f] - z_lu[f]).max() <= 1e-8 * np.abs(z_lu[f]).max()

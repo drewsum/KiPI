@@ -121,7 +121,7 @@ def run_case(name, snap, setup, max_cell, freqs, fasthenry: bool, folder: Path):
     pm, _first, count = bs._positions(mesh)
     _refs, _ports, M, _ip = bs._loops(pm, plan.terminals, net_of, None)
     m = M.shape[1]
-    est = _estimate(pm, count, m)
+    est = bs.memory_need(pm, count, m, len(plan.terminals))[0]
     with PeakMemory() as pk:
         t0 = time.perf_counter()
         refs, ports, z, _i = bs.solve(mesh, plan.terminals, net_of, freqs,
@@ -146,11 +146,6 @@ def run_case(name, snap, setup, max_cell, freqs, fasthenry: bool, folder: Path):
         row["fasthenry_max_rel_diff"] = max(
             float(np.abs(z[f] - zf[f]).max() / np.abs(zf[f]).max()) for f in freqs)
     return row
-
-
-def _estimate(pm, count, m) -> float:
-    from kipi.loop.bars import solve as bs
-    return bs.memory_need(pm, count, m)[0]
 
 
 def main():

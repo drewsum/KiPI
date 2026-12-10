@@ -422,7 +422,7 @@ def estimate_size(snap, setup) -> Optional[SizeEstimate]:
     mesh, _plan, _model = build_mesh(snap, setup)
     pm, _first, count = bs._positions(mesh)
     m = bs.mesh_count(pm)
-    need, on_disk = bs.memory_need(pm, count, m)
+    need, on_disk = bs.memory_need(pm, count, m, len(_plan.terminals))   # ports, at most
     n_freqs = len(solve_freqs(setup.loop.f_start_hz, setup.loop.f_stop_hz,
                               setup.loop.solves_per_decade))
     t = bs.solve_seconds(pm, m, n_freqs) * (3.0 if (count > 1).any() else 1.0)
