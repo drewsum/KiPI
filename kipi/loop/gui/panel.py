@@ -18,7 +18,8 @@ from qtpy.QtCore import QEvent, QThread, QTimer, Qt, Signal
 from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
-    QGridLayout, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QGridLayout, QScrollArea, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
+    QWidget,
 )
 
 from kipi.ac.gui.caps import add_file_buttons, describe_cap, models_from_values, new_cap
@@ -31,6 +32,7 @@ from kipi.dc.gui.pi_panel import (
     parts_on_net, tip,
 )
 from kipi.dc.pi.model import PinRef, PISetup
+from kipi.gui.docks import size_to_current
 from kipi.gui.tooltip_art import art_tip, text_tip
 from kipi.loop import INSTALL_HINT, available
 from kipi.loop.model import PART_STATES, LoopPart, LoopProbe
@@ -47,15 +49,20 @@ def _tip(form, field, text: str, art: Optional[tuple] = None):
     tip(form, field, text if art else text_tip(text), art)
 
 
-def _at_top(form: QWidget) -> QWidget:
-    """``form`` at the top of a tab, the space under it left empty: a tall tab does not
-    spread its rows apart."""
+def _page(form: QWidget) -> QWidget:
+    """A settings tab: ``form`` at its top in a scroll area without a frame, as the list
+    tabs' editors are, so every tab has their background and a tall tab does not spread
+    its rows apart."""
     page = QWidget()
     col = QVBoxLayout(page)
     col.setContentsMargins(0, 0, 0, 0)
     col.addWidget(form)
     col.addStretch(1)
-    return page
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QScrollArea.NoFrame)
+    area.setWidget(page)
+    return area
 
 
 class LoopPartEditor(LinkEditor):
@@ -225,6 +232,8 @@ class LoopPanel(QWidget, PartSelection):
         for il in self._lists():
             il.changed.connect(self._on_changed)
         self._watch_part_lists()
+        self.tabs.currentChanged.connect(lambda _: size_to_current(self.tabs))
+        size_to_current(self.tabs)
         lay.addWidget(self.tabs, 3)
 
         # Problems, the model's size and Solve: the footer, which the window pins under
@@ -345,7 +354,7 @@ class LoopPanel(QWidget, PartSelection):
         f.addRow(self.lbl_freqs)
         for wdg in (self.spin_fstart, self.spin_fstop, self.spin_ppd, self.spin_spd):
             wdg.valueChanged.connect(self._settings_changed)
-        return w
+        return _page(w)
 
     def _caps_in_loop(self) -> QWidget:
         """Which capacitors are in the loop: above the models on the Capacitors tab."""
@@ -497,7 +506,7 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_engine.currentIndexChanged.connect(self._settings_changed)
         self.cmb_skin.currentIndexChanged.connect(self._settings_changed)
         self._show_pypeec()
-        return _at_top(w)
+        return _page(w)
 
     def _show_pypeec(self):
         ok = available()

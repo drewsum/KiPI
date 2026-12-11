@@ -30,7 +30,7 @@ from kipi.core.model.board import BoardSnapshot
 from kipi.core.model.nets import classify_nets, sorted_nets
 from kipi.dc.gui.pi_panel import PIPanel
 from kipi.dc.pi.tree import fmt_drop
-from kipi.gui.docks import make_detachable
+from kipi.gui.docks import make_detachable, size_to_current
 from kipi.gui.heartbeat import Heartbeat, busy_cursor
 from kipi.gui.setup_history import LIMIT as SETUP_UNDO_LIMIT, SetupHistory
 from kipi.gui.stackup_window import StackupWindow
@@ -400,6 +400,7 @@ class MainWindow(QMainWindow):
         else:
             self._mode_panel().reload()
         self.setup_stack.setCurrentWidget(self._mode_panel())
+        size_to_current(self.setup_stack)
         for key, footer in self._footers.items():
             footer.setVisible(key == mode)
         self.solve_dock.setWindowTitle(next(t for k, _, t in MODES if k == mode))
@@ -797,6 +798,7 @@ class MainWindow(QMainWindow):
         col = QVBoxLayout(holder)
         col.setContentsMargins(0, 0, 0, 0)
         col.addWidget(self.setup_bar)
+        size_to_current(self.setup_stack)
         col.addWidget(_scrolling(self.setup_stack), 1)
         # A panel's footer (its Solve button) is pinned under the scrolling, shown in its
         # mode only, so Solve is in view however far the setup is scrolled.

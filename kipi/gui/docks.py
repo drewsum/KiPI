@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QAction, QKeySequence
-from qtpy.QtWidgets import QApplication, QDockWidget
+from qtpy.QtWidgets import QApplication, QDockWidget, QSizePolicy
 
 FULL_SCREEN_KEY = "F11"
 WINDOW_FLAGS = (Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint
@@ -60,3 +60,22 @@ def toggle_full_screen(dock: QDockWidget) -> None:
         dock.showNormal()
     else:
         dock.showFullScreen()
+
+
+#: Each page's own size policy, by id, for when it is shown again.
+_OWN_POLICY: dict = {}
+
+
+def size_to_current(stack) -> None:
+    """Make a tab or stacked widget as tall as the page it shows, not its tallest page:
+    the other pages' size is ignored. A dock that scrolls then scrolls to the end of what
+    is shown, not into the empty space a taller hidden page leaves."""
+    for i in range(stack.count()):
+        page = stack.widget(i)
+        own = _OWN_POLICY.setdefault(id(page), page.sizePolicy())   # before it is ignored
+        if page is stack.currentWidget():
+            page.setSizePolicy(own)
+        else:
+            page.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        page.updateGeometry()
+    stack.updateGeometry()
