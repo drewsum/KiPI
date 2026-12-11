@@ -147,6 +147,80 @@ class LoopPlan:
     cut: bool = False
 
 
+@dataclass
+class LoopCap:
+    """A capacitor with a model on two of the loop's nets, and whether the loop takes it
+    in: ``why`` is empty if it does, else "far", "layer" or "no capacitance"."""
+    ref: str
+    model: object
+    nets: List[str]
+    pads: list
+    distance_mm: float
+    why: str = ""
+
+    @property
+    def in_loop(self) -> bool:
+        return not self.why
+
+
+def _loop_caps(snap, setup, near, nets, part_refs, named) -> List[LoopCap]:
+    """The capacitors with a model on two of ``nets`` (a loop part's excepted), each with
+    its edge-to-edge distance from ``near`` (the loop's pads) and whether it is in."""
+    s = setup.loop
+    out: List[LoopCap] = []
+    for m in setup.caps:
+        for ref in m.refs:
+            if ref in part_refs:
+                continue
+            pads = [p for p in snap.pads if p.footprint == ref]
+            cap_nets = list(dict.fromkeys(p.net for p in pads))
+            if len(cap_nets) != 2 or not set(cap_nets) <= set(nets):
+                continue
+            d = min(float(shapely.distance(near, _pad_copper(p))) for p in pads)
+            why = ""
+            if d > s.cap_radius_mm + 1e-6:
+                why = "far"
+            elif named is not None and not any(l in named for p in pads for l in p.shapes):
+                why = "layer"
+            elif s.cap_capacitance and not (m.capacitance_f > 0 or m.uses_spice):
+                why = "no capacitance"
+            out.append(LoopCap(ref, m, cap_nets, pads, d, why))
+    return out
+
+
+def caps_in_loop(snap, setup) -> List[LoopCap]:
+    """The capacitors with a model on two of the loop's nets as the solve would take them,
+    for the setup panel to show before solving. A probe or part whose pins are not found
+    is skipped here (the solve says why); none when the setup takes no capacitors."""
+    s = setup.loop
+    if not s.caps:
+        return []
+    loop_pads, nets = [], []
+    ends = [(pr.plus, pr.minus) for pr in s.probes]
+    ends += [(k.link.side_a, k.link.side_b) for k in s.parts if k.state != "open"]
+    for a, b in ends:
+        for ref in (a, b):
+            if ref is None:
+                continue
+            try:
+                _, pads = _terminal(snap, ref, "")
+            except LoopError:
+                continue
+            loop_pads += pads
+            if ref.net not in nets:
+                nets.append(ref.net)
+    part_refs = {r.ref for k in s.parts if k.state != "open"
+                 for r in (k.link.side_a, k.link.side_b) if r is not None}
+    if not loop_pads:
+        return []
+    try:
+        named = _named_layers(snap, s)
+    except LoopError:
+        named = None
+    near = shapely.union_all([_pad_copper(p) for p in loop_pads])
+    return _loop_caps(snap, setup, near, nets, part_refs, named)
+
+
 def plan_loop(snap, setup) -> LoopPlan:
     """The parts, layers and copper box of the setup's loop (the solve's first step, also
     the 3D view's preview of the area solved). Raises LoopError when it cannot be set up."""
@@ -215,36 +289,26 @@ def plan_loop(snap, setup) -> LoopPlan:
                             "the layers the pads are on")
 
     # The capacitors with a model on two of the loop's nets, near its pads (edge to edge).
-    near = shapely.union_all([_pad_copper(p) for p in loop_pads])
     if s.caps:
-        for m in setup.caps:
-            for ref in m.refs:
-                if ref in part_refs:
-                    continue
-                pads = [p for p in snap.pads if p.footprint == ref]
-                cap_nets = list(dict.fromkeys(p.net for p in pads))
-                if len(cap_nets) != 2 or not set(cap_nets) <= set(nets):
-                    continue
-                d = min(float(shapely.distance(near, _pad_copper(p))) for p in pads)
-                if d > s.cap_radius_mm + 1e-6:
-                    continue
-                if off_layers(pads):
-                    notes.append(f"{ref} is on {where(pads)}, which the loop does not "
-                                 "model: left out (tick it under Layers, PEEC tab, to take "
-                                 "it in)")
-                    continue
-                if s.cap_capacitance and not (m.capacitance_f > 0 or m.uses_spice):
-                    notes.append(f"{ref}: its model {m.name} has no capacitance; left out")
-                    continue
-                a, pa = term(PinRef(ref, cap_nets[0]), f"Capacitor {ref}")
-                b, pb = term(PinRef(ref, cap_nets[1]), f"Capacitor {ref}")
-                groups += [pa, pb]
-                loop_pads += pa + pb
-                if s.cap_capacitance:
-                    parts.append(pp.Lumped(ref, a, b,
-                                           zf=lambda f, m=m: m.impedance(2 * math.pi * f)))
-                else:
-                    parts.append(pp.Lumped(ref, a, b, m.esr_ohm, m.esl_h))
+        near = shapely.union_all([_pad_copper(p) for p in loop_pads])
+        for c in _loop_caps(snap, setup, near, nets, part_refs, named):
+            if c.why == "layer":
+                notes.append(f"{c.ref} is on {where(c.pads)}, which the loop does not "
+                             "model: left out (tick it under Layers, PEEC tab, to take it in)")
+            elif c.why == "no capacitance":
+                notes.append(f"{c.ref}: its model {c.model.name} has no capacitance; left out")
+            if not c.in_loop:
+                continue
+            m = c.model
+            a, pa = term(PinRef(c.ref, c.nets[0]), f"Capacitor {c.ref}")
+            b, pb = term(PinRef(c.ref, c.nets[1]), f"Capacitor {c.ref}")
+            groups += [pa, pb]
+            loop_pads += pa + pb
+            if s.cap_capacitance:
+                parts.append(pp.Lumped(c.ref, a, b,
+                                       zf=lambda f, m=m: m.impedance(2 * math.pi * f)))
+            else:
+                parts.append(pp.Lumped(c.ref, a, b, m.esr_ohm, m.esl_h))
         n_caps = len(parts) - len([k for k in s.parts if k.state != "open"])
         if n_caps:
             notes.append(f"{n_caps} capacitor(s) with a model in the loop, "
@@ -257,10 +321,10 @@ def plan_loop(snap, setup) -> LoopPlan:
     if not parts and all(p.plus.net != p.minus.net for p in probes):
         far = ("" if not s.caps else
                f": no capacitor with a model on its two nets within {s.cap_radius_mm:g} mm "
-               "of its pads. Raise \"Within\" (Sweep tab) to take in capacitors further "
+               "of its pads. Raise \"within\" (Capacitors tab) to take in capacitors further "
                "away, give them a model (Capacitors tab), or add a loop part")
         raise LoopError("Nothing closes the loop" + (far or ": add a loop part, or tick "
-                        "\"Capacitors with a model in the loop\""))
+                        "\"Capacitors with a model, within\" (Capacitors tab)"))
 
     terminals = list(dict.fromkeys([*(t for p in probes for t in (p.plus, p.minus)),
                                     *(t for p in parts for t in (p.a, p.b))]))

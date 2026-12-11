@@ -36,11 +36,13 @@ from kipi.gui.docks import size_to_current
 from kipi.gui.tooltip_art import art_tip, text_tip
 from kipi.loop import INSTALL_HINT, available
 from kipi.loop.model import PART_STATES, LoopPart, LoopProbe
-from kipi.loop.solver import solve_freqs, validate_loop
+from kipi.loop.solver import caps_in_loop, solve_freqs, validate_loop
 
 TITLE = "Loop impedance setup"
 # A sweep's copper solves listed one by one up to this many; more are shortened.
 LIST_SOLVES = 8
+# The capacitors left out of the loop listed, nearest first, up to this many.
+LIST_LEFT_OUT = 6
 
 
 def _tip(form, field, text: str, art: Optional[tuple] = None):
@@ -367,6 +369,16 @@ class LoopPanel(QWidget, PartSelection):
         self.chk_whole = QCheckBox("Include their capacitance")
         f.addRow(self.chk_caps, self.spin_radius)
         f.addRow(self.chk_whole)
+        # Which capacitors that takes in now, as the solve would.
+        self.lbl_caps = QLabel()
+        self.lbl_caps.setWordWrap(True)
+        self.lbl_caps.setTextFormat(Qt.RichText)
+        self.lbl_caps.setStyleSheet("color: #999;")
+        self.lbl_caps.setToolTip(text_tip(
+            "The capacitors in the loop with these settings, by model, as the solve takes "
+            "them; and those on two of the loop's nets it leaves out, with why. Follows "
+            "every change to the probes, loop parts, models and the distance."))
+        f.addRow(self.lbl_caps)
         near = ("Put the capacitors with a model below in the loop: those on two of the "
                 "loop's nets whose pads are within this distance of the loop parts' and "
                 "probes' pads")
@@ -381,6 +393,38 @@ class LoopPanel(QWidget, PartSelection):
         for chk in (self.chk_caps, self.chk_whole):
             chk.toggled.connect(self._settings_changed)
         return box
+
+    def _show_caps(self):
+        """The capacitors the loop takes in now, by model, and those it leaves out."""
+        if self.snapshot is None or not self.setup.loop.caps:
+            self.lbl_caps.setText("")
+            self.lbl_caps.setVisible(False)
+            return
+        self.lbl_caps.setVisible(True)
+        try:
+            caps = caps_in_loop(self.snapshot, self.setup)
+        except Exception as e:  # noqa: BLE001 - a preview must never break the panel
+            self.lbl_caps.setText(f"Capacitors in the loop: could not be worked out "
+                                  f"({html.escape(type(e).__name__)})")
+            return
+        by_model: Dict[str, List[str]] = {}
+        for c in caps:
+            if c.in_loop:
+                by_model.setdefault(c.model.name, []).append(c.ref)
+        why = {"far": lambda c: f"{c.distance_mm:.1f} mm away",
+               "layer": lambda _c: "on a layer not modelled",
+               "no capacitance": lambda _c: "model has no capacitance"}
+        out = sorted((c for c in caps if not c.in_loop), key=lambda c: c.distance_mm)
+        n_in = sum(len(r) for r in by_model.values())
+        lines = [f"<b>In the loop now: {n_in}</b>" + (
+            " — " + "; ".join(f"{', '.join(refs)} ({html.escape(name)})"
+                              for name, refs in by_model.items()) if n_in else
+            " — none with a model on two of the loop's nets this close")]
+        if out:
+            shown = ", ".join(f"{c.ref} ({why[c.why](c)})" for c in out[:LIST_LEFT_OUT])
+            more = f", and {len(out) - LIST_LEFT_OUT} more" if len(out) > LIST_LEFT_OUT else ""
+            lines.append(f"Left out: {html.escape(shown)}{more}")
+        self.lbl_caps.setText("<br>".join(lines))
 
     def _show_freqs(self):
         """The sweep's frequencies under its settings."""
@@ -652,6 +696,7 @@ class LoopPanel(QWidget, PartSelection):
 
     def _on_changed(self):
         self.setup_changed.emit()
+        self._show_caps()
         errors = validate_loop(self.setup)
         self.lbl_errors.setText("\n".join(f"• {e}" for e in errors))
         self.btn_solve.setEnabled(not errors)

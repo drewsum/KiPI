@@ -20,7 +20,8 @@ import make_boards as mb  # noqa: E402
 from kipi.dc.pi.model import DcLink, PinRef  # noqa: E402
 from kipi.loop import peec as pp  # noqa: E402
 from kipi.loop.model import LoopPart, LoopProbe  # noqa: E402
-from kipi.loop.solver import LoopError, plan_loop, solve_loop  # noqa: E402
+from kipi.loop.solver import (LoopError, caps_in_loop, plan_loop,  # noqa: E402
+                               solve_loop)
 from kipi.loop.viz import (field_choices, field_overlay, loop_markers,  # noqa: E402
                            region_overlay)
 from kipi.noise.solver import solve_noise  # noqa: E402
@@ -263,8 +264,25 @@ def test_nothing_closing_the_loop_is_an_error():
         solve_loop(snap, setup)
     setup.loop.caps = True
     setup.loop.cap_radius_mm = 0.01
-    with pytest.raises(LoopError, match="Within"):
+    with pytest.raises(LoopError, match="Capacitors tab"):
         solve_loop(snap, setup)
+
+
+def test_the_capacitors_in_the_loop_are_previewed():
+    """The setup panel's list of the capacitors in the loop is the solve's own: as the
+    distance shrinks they drop out, each with how far it is; a layer not modelled is said."""
+    snap = buck_board()
+    setup = _buck_loop(snap)
+    planned = sorted(k.name for k in plan_loop(snap, setup).parts
+                     if k.name not in {p.name for p in setup.loop.parts})
+    shown = caps_in_loop(snap, setup)
+    assert planned and sorted(c.ref for c in shown if c.in_loop) == planned
+    setup.loop.cap_radius_mm = 0.01
+    far = caps_in_loop(snap, setup)
+    assert {c.ref for c in far} == set(planned)
+    assert all(c.why == "far" and c.distance_mm > 0.01 for c in far)
+    setup.loop.caps = False
+    assert caps_in_loop(snap, setup) == []
 
 
 def test_the_fixed_grid_agrees_with_the_adaptive_bars(buck):
