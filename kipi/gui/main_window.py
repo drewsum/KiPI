@@ -400,6 +400,8 @@ class MainWindow(QMainWindow):
         else:
             self._mode_panel().reload()
         self.setup_stack.setCurrentWidget(self._mode_panel())
+        for key, footer in self._footers.items():
+            footer.setVisible(key == mode)
         self.solve_dock.setWindowTitle(next(t for k, _, t in MODES if k == mode))
         self._set_open_results_tip()
         self._set_plot_tabs(mode)
@@ -796,6 +798,15 @@ class MainWindow(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.addWidget(self.setup_bar)
         col.addWidget(_scrolling(self.setup_stack), 1)
+        # A panel's footer (its Solve button) is pinned under the scrolling, shown in its
+        # mode only, so Solve is in view however far the setup is scrolled.
+        self._footers = {}
+        for key, panel in self._panels().items():
+            footer = getattr(panel, "footer", None)
+            if footer is not None:
+                col.addWidget(footer)
+                footer.setVisible(key == self.mode)
+                self._footers[key] = footer
         dock = QDockWidget(MODES[0][2], self)
         dock.setObjectName("solve_dock")
         dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)

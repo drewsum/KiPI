@@ -14,7 +14,7 @@ import html
 from typing import Dict, List, Optional
 
 import numpy as np
-from qtpy.QtCore import QThread, QTimer, Qt, Signal
+from qtpy.QtCore import QEvent, QThread, QTimer, Qt, Signal
 from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
@@ -227,16 +227,21 @@ class LoopPanel(QWidget, PartSelection):
         self._watch_part_lists()
         lay.addWidget(self.tabs, 3)
 
-        self.lbl_errors = QLabel(self)
+        # Problems, the model's size and Solve: the footer, which the window pins under
+        # the setup's scrolling (it is not part of this widget's layout).
+        self.footer = QWidget()
+        foot = QVBoxLayout(self.footer)
+        foot.setContentsMargins(4, 2, 4, 4)
+        self.lbl_errors = QLabel(self.footer)
         self.lbl_errors.setWordWrap(True)
         self.lbl_errors.setStyleSheet("color: #ff8080;")
-        lay.addWidget(self.lbl_errors)
-        self.lbl_size = QLabel(self)
+        foot.addWidget(self.lbl_errors)
+        self.lbl_size = QLabel(self.footer)
         self.lbl_size.setWordWrap(True)
         self.lbl_size.setToolTip("The size of the bar model the solve would build: its bars and "
                                  "mesh currents, the memory it needs against the memory free "
                                  "now, and a rough time. Worked out a moment after each change.")
-        lay.addWidget(self.lbl_size)
+        foot.addWidget(self.lbl_size)
         self._size_timer = QTimer(self)
         self._size_timer.setSingleShot(True)
         self._size_timer.setInterval(SIZE_DELAY_MS)
@@ -244,14 +249,14 @@ class LoopPanel(QWidget, PartSelection):
         self._size_job: Optional["_SizeJob"] = None
         self._size_gen = 0
         row = QHBoxLayout()
-        self.btn_solve = QPushButton("Solve loop", self)
+        self.btn_solve = QPushButton("Solve loop", self.footer)
         self.btn_solve.setStyleSheet("font-weight: bold; padding: 6px;")
         self.btn_solve.setToolTip("Solve the copper of the loop's nets around its parts and "
                                   "probes with PEEC, and the loop's impedance at every probe. "
                                   "Problems that stop the solve are listed above in red.")
         self.btn_solve.clicked.connect(lambda: self.solve_requested.emit(self.setup))
         row.addWidget(self.btn_solve, 1)
-        lay.addLayout(row)
+        foot.addLayout(row)
 
         self.g_res = g_res = QGroupBox("Results", self)
         lr = QVBoxLayout(g_res)
@@ -292,6 +297,11 @@ class LoopPanel(QWidget, PartSelection):
         g_res.setVisible(False)                 # until a solve gives a result or an error
         self._show_fields_row(False)
         self.setEnabled(False)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.EnabledChange and hasattr(self, "footer"):
+            self.footer.setEnabled(self.isEnabled())
 
     def _lists(self):
         return (self.cap_list, self.part_list, self.probe_list)
