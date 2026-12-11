@@ -84,7 +84,7 @@ def test_tick_same(editor, label, refs):
     from qtpy.QtWidgets import QPushButton
     setup, ed = editor
     ed.table.setCurrentCell(_row(ed, "C1"), 1)
-    next(b for b in ed.findChildren(QPushButton) if b.text() == label).click()
+    next(b for b in ed.side_pane.findChildren(QPushButton) if b.text() == label).click()
     assert setup.caps[0].refs == refs
     for r in range(ed.table.rowCount()):
         ticked = ed.table.item(r, 0).checkState() == Qt.Checked

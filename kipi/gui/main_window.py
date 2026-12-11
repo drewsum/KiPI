@@ -51,7 +51,7 @@ MAX_AUTO_NETS = 4
 FILE_SETTLE_MS = 800
 # Analysis modes, chosen in the toolbar: (key, label, setup dock title).
 MODES = (("dc", "DC", "PI setup"), ("ac", "AC", "AC setup"),
-         ("noise", "Noise", "Coupled Noise setup"), ("loop", "Loop", "Loop impedance setup"))
+         ("noise", "Noise", "Coupled Noise setup"), ("loop", "Loop impedance", "Loop impedance setup"))
 # Keyboard shortcuts (#105). The view keys work while the 3D view has the focus, so that
 # Home and letters still reach the lists and text boxes; the rest work anywhere in the
 # window. Each is named in its control's tooltip and in the user guide.

@@ -31,11 +31,31 @@ from kipi.dc.gui.pi_panel import (
     parts_on_net, tip,
 )
 from kipi.dc.pi.model import PinRef, PISetup
+from kipi.gui.tooltip_art import art_tip, text_tip
 from kipi.loop import INSTALL_HINT, available
 from kipi.loop.model import PART_STATES, LoopPart, LoopProbe
-from kipi.loop.solver import validate_loop
+from kipi.loop.solver import solve_freqs, validate_loop
 
 TITLE = "Loop impedance setup"
+# A sweep's copper solves listed one by one up to this many; more are shortened.
+LIST_SOLVES = 8
+
+
+def _tip(form, field, text: str, art: Optional[tuple] = None):
+    """A form row's tooltip: with the drawing ``art`` under it, or wrapped at the
+    drawings' width, so every tooltip of the panel is one width."""
+    tip(form, field, text if art else text_tip(text), art)
+
+
+def _at_top(form: QWidget) -> QWidget:
+    """``form`` at the top of a tab, the space under it left empty: a tall tab does not
+    spread its rows apart."""
+    page = QWidget()
+    col = QVBoxLayout(page)
+    col.setContentsMargins(0, 0, 0, 0)
+    col.addWidget(form)
+    col.addStretch(1)
+    return page
 
 
 class LoopPartEditor(LinkEditor):
@@ -48,11 +68,10 @@ class LoopPartEditor(LinkEditor):
         for key, label in PART_STATES:
             self.cmb_state.addItem(label, key)
         self.form.insertRow(1, "State", self.cmb_state)
-        tip(self.form, self.cmb_state,
-            "How the solve takes the part. On: its resistance (a FET's Rds(on)) and "
-            "inductance (its package's, from the datasheet or its SPICE model) between side A "
-            "and side B, as a switch that conducts. Short: 0 Ω. Open: left out of the loop "
-            "(kept in the setup).")
+        _tip(self.form, self.cmb_state,
+             "How the solve takes the part. On: a switch that conducts, its resistance (a "
+             "FET's Rds(on)) and package inductance between side A and side B. Short: 0 Ω. "
+             "Open: left out of the loop, kept in the setup.", ("loop_probe", "part"))
         self.cmb_state.currentIndexChanged.connect(self._state_changed)
         hint = QLabel("A part that closes the loop between two nets: the high-side FET that "
                       "is on during the edge (drain pins on side A, source pins on side B), a "
@@ -131,15 +150,14 @@ class LoopProbeEditor(_Editor):
         f.addRow("+ pins", self.plus)
         f.addRow("− pins", self.minus)
         tip(f, self.name, "A name for this probe, used in the results and the plot")
-        tip(f, self.plus, "The pads the probe drives current into: on any net (the switch "
-                          "node's pins of the low-side FET, say)")
-        tip(f, self.minus, "The pads the current comes back from: on any net (the low-side "
-                           "FET's source pins on ground, say)")
-        hint = QLabel("A high-frequency port between two sets of pads, which may be on any "
-                      "nets: across the low-side FET for a buck's commutation loop (its "
-                      "drain on the switch node to its source on ground, with the high side "
-                      "On in Loop parts), or across a gate driver's output for a gate loop. "
-                      "With several probes the solve gives their impedance matrix.")
+        tip(f, self.plus, "The pads the probe drives current into, on any net: the low-side "
+                          "FET's pins on the switch node, say", ("loop_probe", "probe"))
+        tip(f, self.minus, "The pads the current comes back from, on any net: the low-side "
+                           "FET's source pins on ground, say", ("loop_probe", "probe"))
+        hint = QLabel("A high-frequency port between two sets of pads on any nets: across "
+                      "the low-side FET for a buck's commutation loop (with the high side On "
+                      "in Loop parts), or across a gate driver's output for a gate loop. "
+                      "Several probes give their impedance matrix.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #999;")
         f.addRow(hint)
@@ -187,19 +205,22 @@ class LoopPanel(QWidget, PartSelection):
                                   self._new_part, self._describe_part, noun="loop part")
         self.probe_list = ItemList(lambda: self.setup.loop.probes, LoopProbeEditor(self),
                                    self._new_probe, self._describe_probe, noun="probe")
-        self.tabs.addTab(self.cap_list, "Capacitors")
-        self.tabs.addTab(self.part_list, "Loop parts")
+        self.cap_list.layout().insertWidget(0, self._caps_in_loop())
+        # In the order a loop is set up: where it is looked into, the parts that close it,
+        # the capacitors in it; then the sweep and the copper model.
         self.tabs.addTab(self.probe_list, "Probes")
+        self.tabs.addTab(self.part_list, "Loop parts")
+        self.tabs.addTab(self.cap_list, "Capacitors")
         self.tabs.addTab(self._sweep_tab(), "Sweep")
         self.tabs.addTab(self._peec_tab(), "PEEC")
         for i, text in enumerate((
-                "RLC models for the capacitors, shared with AC and Coupled Noise: those on "
-                "two of the loop's nets near its pads are in the loop",
+                "Where the loop's impedance is looked into: a + and a − pad set on any nets",
                 "The parts that close the loop between nets: a FET that is on as its "
                 "Rds(on) and package inductance, shorts, and parts left open",
-                "Where the loop's impedance is looked into: a + and a − pad set on any nets",
-                "Frequency range of the sweep, and how the capacitors are taken",
-                "The PEEC model of the copper: cell size, the region and layers modelled")):
+                "Which capacitors are in the loop, and their RLC models (shared with AC and "
+                "Coupled Noise)",
+                "The frequencies of the sweep, and where the copper is solved",
+                "The PEEC model of the copper: cells, skin effect, the area and layers")):
             self.tabs.setTabToolTip(i, text)
         for il in self._lists():
             il.changed.connect(self._on_changed)
@@ -232,7 +253,7 @@ class LoopPanel(QWidget, PartSelection):
         row.addWidget(self.btn_solve, 1)
         lay.addLayout(row)
 
-        g_res = QGroupBox("Results", self)
+        self.g_res = g_res = QGroupBox("Results", self)
         lr = QVBoxLayout(g_res)
         self.tbl = QTableWidget(0, 5, g_res)
         self.tbl.verticalHeader().setVisible(False)
@@ -268,6 +289,7 @@ class LoopPanel(QWidget, PartSelection):
         self.txt_notes.setStyleSheet("color: #bbb;")
         lr.addWidget(self.txt_notes)
         lay.addWidget(g_res, 1)
+        g_res.setVisible(False)                 # until a solve gives a result or an error
         self._show_fields_row(False)
         self.setEnabled(False)
 
@@ -292,38 +314,69 @@ class LoopPanel(QWidget, PartSelection):
         f.addRow("Stop", self.spin_fstop)
         f.addRow("Points per decade", self.spin_ppd)
         f.addRow("PEEC solves per decade", self.spin_spd)
-        tip(f, self.spin_fstart, "Lowest frequency of the sweep: low enough to see the current "
-                                 "spread out over the copper (its DC resistance)")
-        tip(f, self.spin_fstop, "Highest frequency of the sweep: where the loop rings, or "
-                                "above it")
-        tip(f, self.spin_ppd, "Frequencies per decade in the plotted sweep: the parts are "
-                              "evaluated at each, the copper's R and L interpolated between "
-                              "its solves")
-        tip(f, self.spin_spd, "Copper (PEEC) solves per decade, ends included. Each costs a "
-                              "solve per terminal: one a decade is usually enough, since the "
-                              "copper's R and L change slowly with frequency.")
-        self.chk_caps = QCheckBox("Capacitors with a model in the loop")
+        _tip(f, self.spin_fstart, "Lowest frequency of the sweep: low enough to see the "
+                                  "current spread out over the copper (its DC resistance)")
+        _tip(f, self.spin_fstop, "Highest frequency of the sweep: where the loop rings, or "
+                                 "above it")
+        _tip(f, self.spin_ppd, "Frequencies per decade in the plot. The parts are evaluated "
+                               "at each; the copper's R and L are interpolated between its "
+                               "solves.", ("interp",))
+        _tip(f, self.spin_spd, "Copper (PEEC) solves per decade, both ends included: the slow "
+                               "part of the solve. One a decade is usually enough, as the "
+                               "copper's R and L change slowly with frequency.",
+             ("interp", "solve"))
+        # The frequencies these give, before solving.
+        self.lbl_freqs = QLabel()
+        self.lbl_freqs.setWordWrap(True)
+        self.lbl_freqs.setStyleSheet("color: #999;")
+        self.lbl_freqs.setToolTip(text_tip("The frequencies the settings above give: the "
+                                           "plot's points, and the ones the copper is "
+                                           "solved at"))
+        f.addRow(self.lbl_freqs)
+        for wdg in (self.spin_fstart, self.spin_fstop, self.spin_ppd, self.spin_spd):
+            wdg.valueChanged.connect(self._settings_changed)
+        return w
+
+    def _caps_in_loop(self) -> QWidget:
+        """Which capacitors are in the loop: above the models on the Capacitors tab."""
+        s = self.setup.loop
+        box = QGroupBox("In the loop")
+        f = QFormLayout(box)
+        f.setContentsMargins(6, 4, 6, 4)
+        self.chk_caps = QCheckBox("Capacitors with a model, within")
         self.spin_radius = _spin(0.5, 200, s.cap_radius_mm, 1, " mm", 1)
         self.chk_whole = QCheckBox("Include their capacitance")
-        f.addRow(self.chk_caps)
-        f.addRow("Within", self.spin_radius)
+        f.addRow(self.chk_caps, self.spin_radius)
         f.addRow(self.chk_whole)
-        tip(f, self.chk_caps, "Put the capacitors with a model (Capacitors tab) whose pads are "
-                              "on two of the loop's nets, within the distance below of the "
-                              "loop parts' and probes' pads, in the loop")
-        tip(f, self.spin_radius, "How far from the loop parts' and probes' pads a capacitor "
-                                 "may be and still be in the loop")
-        tip(f, self.chk_whole, "Unticked: each capacitor is its ESR and ESL, as a commutation "
-                               "loop's inductance is given (its capacitance a short at the "
-                               "edges' frequencies), and the plot shows L(f). Ticked: its "
-                               "whole model, capacitance and SPICE model included, and the "
-                               "plot shows |Z|, with the decoupling's resonances.")
-        for wdg in (self.spin_fstart, self.spin_fstop, self.spin_ppd, self.spin_spd,
-                    self.spin_radius):
-            wdg.valueChanged.connect(self._settings_changed)
+        near = ("Put the capacitors with a model below in the loop: those on two of the "
+                "loop's nets whose pads are within this distance of the loop parts' and "
+                "probes' pads")
+        self.chk_caps.setToolTip(art_tip(near, "cap_radius", "in"))
+        self.spin_radius.setToolTip(art_tip(near, "cap_radius", "radius"))
+        self.chk_whole.setToolTip(art_tip(
+            "Unticked: each capacitor is its ESR and ESL, its capacitance a short at the "
+            "edges' frequencies, and the plot shows L(f), as a commutation loop's inductance "
+            "is given. Ticked: its whole model, capacitance and SPICE model included, and "
+            "the plot shows |Z| with the decoupling's resonances.", "loop_probe", "cap"))
+        self.spin_radius.valueChanged.connect(self._settings_changed)
         for chk in (self.chk_caps, self.chk_whole):
             chk.toggled.connect(self._settings_changed)
-        return w
+        return box
+
+    def _show_freqs(self):
+        """The sweep's frequencies under its settings."""
+        s = self.setup.loop
+        if not 0 < s.f_start_hz < s.f_stop_hz:
+            self.lbl_freqs.setText("Start must be below Stop.")
+            return
+        points = solve_freqs(s.f_start_hz, s.f_stop_hz, s.points_per_decade)
+        solves = solve_freqs(s.f_start_hz, s.f_stop_hz, s.solves_per_decade)
+        listed = [_eng_hz(f) for f in solves]
+        if len(listed) > LIST_SOLVES:
+            listed = [*listed[:3], "…", *listed[-2:]]
+        self.lbl_freqs.setText(
+            f"Plot: {len(points)} points from {_eng_hz(points[0])} to {_eng_hz(points[-1])}\n"
+            f"Copper solved at {len(solves)} frequencies: {', '.join(listed)}")
 
     def _peec_tab(self) -> QWidget:
         w = QWidget()
@@ -367,57 +420,47 @@ class LoopPanel(QWidget, PartSelection):
         f.addRow("Move the edges", edges)
         f.addRow("Layers", self.lst_layers)
         f.addRow(self.chk_others)
-        tip(f, self.chk_others, "Model the copper of every other net in the region as well: "
-                                "a ground pour round the loop or under it, neighbouring "
-                                "traces. The loop induces eddy currents in it, which lower its "
-                                "inductance and raise its resistance as the frequency goes up. "
-                                "More copper is slower to solve. Unticked: the loop's nets "
-                                "only.")
-        tip(f, self.cmb_engine, "Bars: each layer's copper as bars on a grid that is fine "
-                                "along the loop's copper and coarse away from it, on every "
-                                "layer; the board's thickness costs nothing, so a thin core "
-                                "between the outer layers is modelled as it is. Bars, "
-                                "fixed grid: the same bars on one uniform grid, the "
-                                "classical model, to compare with the adaptive one. Voxels "
-                                "(PyPEEC, installed separately): a uniform grid through "
-                                "the board's thickness too.")
-        tip(f, self.spin_max, "Adaptive bars: the largest cell, away from the loop's copper. "
-                              "Along its edges (and under and over them on the other layers) "
-                              "the cells are an eighth of this, finer still along narrow "
-                              "tracks (two cells across) and over a core thinner than that; "
-                              "they grow from there up to this size. Smaller is more "
-                              "accurate and slower.")
-        tip(f, self.spin_cell, "Fixed-grid bars: every cell's side, the same everywhere (the "
-                               "classical model, to compare with the adaptive one). Voxels: "
-                               "every voxel's side in the board plane, made smaller than the "
-                               "narrowest gap between the loop's nets. Smaller is more "
-                               "accurate and slower.")
-        tip(f, self.cmb_skin, "Bars only: the current's crowding through the copper's "
-                              "thickness, to the faces where a trace and the plane under it "
-                              "face each other (skin and proximity effect). Each bar is split "
-                              "into thin layers at both faces and a core. The skin depth is "
-                              "66 µm at 1 MHz and 6.6 µm at 100 MHz, so for 35 µm copper it "
-                              "matters from a few MHz up: the resistance rises and, over a "
-                              "thin core, the inductance drops by a few per cent. Off, the "
-                              "current still crowds across the copper's width and into "
-                              "other nets' copper (eddy currents); only its spread through "
-                              "the thickness is taken as uniform. On takes about three "
-                              "times as long.")
-        tip(f, self.spin_margin, "The copper modelled: the box round the loop parts', probes' "
-                                 "and capacitors' pads, this much bigger on every side")
-        tip(f, edges, "Move each edge of the area solved (drawn in the 3D view) by hand, "
-                      "after it is grown to keep the loop's copper joined: left, right, top "
-                      "and bottom as in the PCB editor. Positive takes in more copper on "
-                      "that side, negative less. An edge that cuts the copper joining the "
-                      "loop's pads apart leaves the loop open: the 3D view says so.")
+        # Every tooltip about the copper model with a drawing of it (#116), the size of
+        # the other modes' (AC's mesh tab).
+        _tip(f, self.cmb_engine, "How the copper is modelled. Adaptive bars: fine along the "
+                                 "loop's copper, coarse away from it, on every layer; a thin "
+                                 "core between layers costs nothing. Fixed grid: one cell size "
+                                 "everywhere, the classical model, to compare with. Voxels "
+                                 "(PyPEEC, installed separately): a uniform grid through the "
+                                 "board's thickness too.", ("bar_cells", "fine", "fixed"))
+        _tip(f, self.spin_max, "The largest cell, away from the loop's copper. Along its edges "
+                               "the cells are an eighth of this (two across a narrow track) "
+                               "and grow from there. Smaller is more accurate and slower.",
+             ("bar_cells", "max", "fine"))
+        _tip(f, self.spin_cell, "Every cell's side, the same everywhere. Voxels: smaller than "
+                                "the narrowest gap between the loop's nets. Smaller is more "
+                                "accurate and slower.", ("bar_cells", "fixed"))
+        _tip(f, self.cmb_skin, "Bars only: the current crowding to the faces of the copper "
+                               "that face each other (skin and proximity effect), each bar "
+                               "split into a thin layer at each face and a core. For 35 µm "
+                               "copper it matters from a few MHz: R rises and, over a thin "
+                               "core, L drops a few per cent. On takes about three times as "
+                               "long.", ("skin_slices", "faces"))
+        _tip(f, self.spin_margin, "The area solved: the box round the loop parts', probes' and "
+                                  "capacitors' pads, grown by this on every side.",
+             ("loop_area", "margin"))
+        _tip(f, edges, "Move each edge of the area (drawn in the 3D view) by hand, as in the "
+                       "PCB editor: positive takes in more copper, negative less. An edge "
+                       "that cuts the loop's copper apart leaves the loop open; the 3D view "
+                       "says so.", ("loop_area", "edges"))
+        _tip(f, self.chk_others, "Model every other net's copper in the area too: a pour round "
+                                 "or under the loop, neighbouring traces. Its eddy currents "
+                                 "lower L and raise R as the frequency rises; it is slower to "
+                                 "solve. Unticked: the loop's nets only.",
+             ("loop_area", "others"))
         for sp, side in zip(self.spin_edges, ("left", "right", "top", "bottom")):
             sp.setToolTip(f"Move the area's {side} edge (as in the PCB editor) by this much: "
                           "positive takes in more copper, negative less")
         self.btn_edges.setToolTip("Put the area's edges back where the margin and the "
                                   "loop's copper put them")
-        tip(f, self.lst_layers, "The copper layers modelled. None ticked: the outer layers the "
-                                "loop's pads are on and the next layer inward from each, "
-                                "where a surface loop's return current runs.")
+        _tip(f, self.lst_layers, "The copper layers modelled. None ticked: the outer layers "
+                                 "the loop's pads are on and the next layer inward from each, "
+                                 "where a surface loop's return current runs.")
         self.lbl_pypeec = QLabel()
         self.lbl_pypeec.setWordWrap(True)
         self.btn_pypeec = QPushButton("Install PyPEEC…")
@@ -426,13 +469,10 @@ class LoopPanel(QWidget, PartSelection):
         self.btn_pypeec.clicked.connect(self._install_pypeec)
         f.addRow(self.lbl_pypeec)
         f.addRow(self.btn_pypeec)
-        note = QLabel("PEEC solves the copper between the pads quasi-magnetostatically: "
-                      "resistance and inductance, with the couplings between every pair of "
-                      "pads and the eddy currents in the copper around, but no capacitance "
-                      "between conductors. Bars follow FastHenry (Kamon, Tsuk and White, "
-                      "1994); voxels are PyPEEC's (T. Guillod). Unlike AC mode's two-face "
-                      "model of one rail against one ground, it takes a loop across any "
-                      "number of nets.")
+        note = QLabel("PEEC solves the copper's resistance and inductance, with the couplings "
+                      "and eddy currents, but no capacitance between conductors. Bars follow "
+                      "FastHenry (Kamon, Tsuk and White, 1994); voxels are PyPEEC's "
+                      "(T. Guillod).")
         note.setWordWrap(True)
         note.setStyleSheet("color: #999;")
         f.addRow(note)
@@ -447,7 +487,7 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_engine.currentIndexChanged.connect(self._settings_changed)
         self.cmb_skin.currentIndexChanged.connect(self._settings_changed)
         self._show_pypeec()
-        return w
+        return _at_top(w)
 
     def _show_pypeec(self):
         ok = available()
@@ -510,6 +550,7 @@ class LoopPanel(QWidget, PartSelection):
                     if self.lst_layers.item(i).checkState() == Qt.Checked]
         self.spin_radius.setEnabled(s.caps)
         self.chk_whole.setEnabled(s.caps)
+        self._show_freqs()
         self._on_changed()
 
     def _reset_edges(self):
@@ -553,6 +594,7 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_skin.blockSignals(False)
         self.spin_radius.setEnabled(s.caps)
         self.chk_whole.setEnabled(s.caps)
+        self._show_freqs()
         self._show_pypeec()
         self._fill_layers()
 
@@ -701,16 +743,19 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_view.clear()
         self.cmb_view.blockSignals(False)
         self.txt_notes.clear()
+        self.g_res.setVisible(False)
         self._show_fields_row(False)
         self.result_selected.emit(None)
         self.fields_changed.emit()
 
     def show_error(self, message: str):
+        self.g_res.setVisible(True)
         self.txt_notes.setText(f'<span style="color:#ff7070"><b>Cannot solve:</b><br>'
                                f'{html.escape(message).replace(chr(10), "<br>")}</span>')
 
     def show_result(self, result):
         self.result = result
+        self.g_res.setVisible(True)
         self.cmb_view.blockSignals(True)
         self.cmb_view.clear()
         self.cmb_view.addItem("Per probe", None)

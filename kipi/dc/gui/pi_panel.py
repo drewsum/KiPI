@@ -1513,9 +1513,16 @@ class ItemList(QWidget):
         scroll.setWidget(editor)
         split.addWidget(scroll)
         split.setSizes([120, 280])
+        # An editor's list of its own (a capacitor model's parts) is a pane of the
+        # splitter, beside the form rather than inside its scrolling: a list that scrolls
+        # inside a form that scrolls is hard to use.
+        self.side = getattr(editor, "side_pane", None)
+        if self.side is not None:
+            split.addWidget(self.side)
+            split.setSizes([110, 230, 260])
         lay.addWidget(split)
         editor.changed.connect(self._edited)
-        editor.setEnabled(False)
+        self._enable_editor(False)
 
     def reload(self):
         row = self.lst.currentRow()
@@ -1544,13 +1551,18 @@ class ItemList(QWidget):
     def _select(self, row):
         items = self.items()
         if 0 <= row < len(items):
-            self.editor.setEnabled(True)
+            self._enable_editor(True)
             self.editor.load(items[row])
         else:
-            self.editor.setEnabled(False)
+            self._enable_editor(False)
             self.editor.obj = None
         # Arrow keys in the list count as the user's pick; a reload does not.
         self.selected.emit(self.current(), self.lst.hasFocus())
+
+    def _enable_editor(self, on: bool):
+        self.editor.setEnabled(on)
+        if self.side is not None:
+            self.side.setEnabled(on)
 
     def _edited(self):
         row = self.lst.currentRow()

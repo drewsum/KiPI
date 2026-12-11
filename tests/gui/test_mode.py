@@ -35,7 +35,7 @@ def test_mode_buttons_are_last_on_the_toolbar(window):
     widgets = [tb.widgetForAction(a) for a in tb.actions()]
     tail = widgets[-5:]
     assert isinstance(tail[0], QLabel) and tail[0].text().strip() == "Mode:"
-    assert [rb.text() for rb in tail[1:]] == ["DC", "AC", "Noise", "Loop"]
+    assert [rb.text() for rb in tail[1:]] == ["DC", "AC", "Noise", "Loop impedance"]
 
 
 def test_dc_is_the_default(window):
@@ -68,7 +68,7 @@ def test_loop_mode_has_its_own_panel_and_plot(window):
     assert window.solve_dock.windowTitle() == "Loop impedance setup"
     tabs = window.loop_panel.tabs
     assert [tabs.tabText(i) for i in range(tabs.count())] == [
-        "Capacitors", "Loop parts", "Probes", "Sweep", "PEEC"]
+        "Probes", "Loop parts", "Capacitors", "Sweep", "PEEC"]
     views = window.views
     shown = [views.tabText(i) for i in range(views.count())
              if not hasattr(views, "isTabVisible") or views.isTabVisible(i)]

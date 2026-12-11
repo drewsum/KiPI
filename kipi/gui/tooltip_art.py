@@ -147,6 +147,19 @@ def add_text(tip: str, extra: str) -> str:
     return tip.replace(_TEXT_END, f"<br><br>{body}{_TEXT_END}", 1)
 
 
+#: The width (px) a text-only tooltip wraps at: the drawings' width, so a panel's
+#: tooltips are one size with and without a drawing.
+TEXT_WIDTH = 300
+
+
+def text_tip(text: str) -> str:
+    """Tooltip ``text`` wrapped at :data:`TEXT_WIDTH`. Qt wraps a plain tooltip only once
+    it is wider than the screen, so a long one is a single line across it."""
+    body = html.escape(text, quote=False).replace("\n", "<br>")
+    return (f'<table cellspacing="0" cellpadding="0" width="{TEXT_WIDTH}"><tr><td>{body}'
+            f'</td></tr></table>')
+
+
 def art_tip(text: str, name: str, *highlight: str) -> str:
     """Tooltip ``text`` with the drawing ``name`` under it, the parts named in
     ``highlight`` picked out; ``text`` alone when the drawing cannot be shown."""
