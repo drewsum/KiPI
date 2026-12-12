@@ -100,6 +100,11 @@ class LoopSetup:
     # under it's currents run at high frequency.
     engine: str = "bars"
     slices: int = 1
+    # The adaptive bars' accuracy against speed: "accurate" (the cells grow slowly away
+    # from the loop's copper), "balanced" or "fast" (twice and four times as fast a
+    # growth: coarser, about 1.5 and 2 times as fast, 1 to 3 % and up to 6 % off on
+    # plane pairs).
+    accuracy: str = "accurate"
     # The capacitors with a model on two of the loop's nets, whose pads come within
     # cap_radius_mm of the parts' and probes' pads (edge to edge), are in the loop.
     caps: bool = True

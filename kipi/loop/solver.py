@@ -401,6 +401,12 @@ def copper_model(snap, setup, plan: "LoopPlan") -> CopperModel:
             notes.append(f"The modelled layers are {min(gaps):.3g} mm apart, closer than the "
                          f"{cell:g} mm cells: the return current under the loop is not "
                          "resolved (the adaptive bars refine there)")
+    if adaptive and s.accuracy in ("balanced", "fast"):
+        notes.append(f"Accuracy {s.accuracy}: the cells grow "
+                     + ("twice" if s.accuracy == "balanced" else "four times")
+                     + " as fast away from the loop's copper, a faster and coarser model "
+                     + ("(1 to 3 % off on plane pairs)" if s.accuracy == "balanced"
+                        else "(up to 6 % off on plane pairs)"))
     width = pp.min_trace_width(snap, nets, layers, crop)
     if adaptive and width is not None and width / CELLS_PER_TRACE < cell:
         notes.append(f"The loop's narrowest trace is {width:.3g} mm wide: cells down to "
@@ -446,8 +452,14 @@ def build_mesh(snap, setup, plan: Optional["LoopPlan"] = None):
         raise LoopError("Only the bar engines build a bar mesh")
     mesh = bm.build(snap, plan.nets, model.others, plan.layers, plan.crop, plan.terminals,
                     model.cell, model.h_max if model.adaptive else model.cell,
-                    slices=model.slices, refine=model.adaptive)
+                    slices=model.slices, refine=model.adaptive, grade=_grade(setup))
     return mesh, plan, model
+
+
+def _grade(setup) -> float:
+    """The adaptive bars' grading for the setup's Accuracy choice."""
+    from kipi.loop.bars import mesh as bm
+    return bm.GRADES.get(setup.loop.accuracy, bm.GRADE)
 
 
 @dataclass
@@ -525,7 +537,8 @@ def solve_loop(snap, setup, progress: Optional[ProgressReporter] = None) -> Loop
         from kipi.loop.bars import solve as bs
         b = bs.extract(snap, nets, others, layers, crop, terminals, solved, cell,
                        h_max if adaptive else cell, slices=max(1, int(s.slices)),
-                       refine=adaptive, log=progress.info, progress=progress)
+                       refine=adaptive, log=progress.info, progress=progress,
+                       grade=_grade(setup))
     else:
         b = pp.extract(snap, nets + others, layers, crop, terminals, solved, dxy=cell,
                        dz=dz, n_jobs=_jobs(), log=progress.info, floating=s.others)

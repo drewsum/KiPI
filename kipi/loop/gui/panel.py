@@ -456,6 +456,11 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_skin.addItem("On, finer: 5 layers through the copper", 5)
         self._set_skin(s.slices)
         self.spin_max = _spin(0.1, 8.0, s.max_cell_mm, 2, " mm", 0.25)
+        self.cmb_accuracy = QComboBox()
+        self.cmb_accuracy.addItem("Accurate", "accurate")
+        self.cmb_accuracy.addItem("Balanced: faster, 1 to 3 % off", "balanced")
+        self.cmb_accuracy.addItem("Fast: fastest, up to 6 % off", "fast")
+        self.cmb_accuracy.setCurrentIndex(max(0, self.cmb_accuracy.findData(s.accuracy)))
         self.spin_cell = _spin(0.02, 2.0, s.cell_mm, 3, " mm", 0.05)
         self.spin_margin = _spin(0.0, 50.0, s.margin_mm, 1, " mm", 0.5)
         # Each edge of the area moved by hand: left, right, top, bottom (PCB editor's).
@@ -477,6 +482,7 @@ class LoopPanel(QWidget, PartSelection):
         self._peec_form = f
         f.addRow("Copper model", self.cmb_engine)
         f.addRow("Max cell size", self.spin_max)
+        f.addRow("Accuracy", self.cmb_accuracy)
         f.addRow("Cell size", self.spin_cell)
         f.addRow("Skin effect", self.cmb_skin)
         f.addRow("Copper around the pads", self.spin_margin)
@@ -494,6 +500,16 @@ class LoopPanel(QWidget, PartSelection):
         _tip(f, self.spin_max, "The largest cell, away from the loop's copper. Along its edges "
                                "the cells are an eighth of this (two across a narrow track) "
                                "and grow from there. Smaller is more accurate and slower.",
+             ("bar_cells", "max", "fine"))
+        _tip(f, self.cmb_accuracy, "Accuracy against speed: how fast the cells grow from "
+                                   "the finest, along the loop's copper, to the max cell "
+                                   "size away from it. Accurate grows them slowly. Balanced "
+                                   "and Fast grow them two and four times as fast: fewer "
+                                   "cells, less memory, about 1.5 and 2 times as fast. "
+                                   "Measured on plane pairs, Balanced came out up to 1.5 % "
+                                   "high in L (3.5 % over a 0.1 mm core) and Fast up to 6 %. "
+                                   "For a coarser model still, raise the max cell size: "
+                                   "the finest cells follow it.",
              ("bar_cells", "max", "fine"))
         _tip(f, self.spin_cell, "Every cell's side, the same everywhere. Voxels: smaller than "
                                 "the narrowest gap between the loop's nets. Smaller is more "
@@ -549,6 +565,7 @@ class LoopPanel(QWidget, PartSelection):
         self.chk_others.toggled.connect(self._settings_changed)
         self.cmb_engine.currentIndexChanged.connect(self._settings_changed)
         self.cmb_skin.currentIndexChanged.connect(self._settings_changed)
+        self.cmb_accuracy.currentIndexChanged.connect(self._settings_changed)
         self._show_pypeec()
         return _page(w)
 
@@ -564,6 +581,7 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_skin.setEnabled(bars)
         adaptive = self.setup.loop.engine == "bars"
         self._peec_form.setRowVisible(self.spin_max, adaptive)
+        self._peec_form.setRowVisible(self.cmb_accuracy, adaptive)
         self._peec_form.setRowVisible(self.spin_cell, not adaptive)
 
     def _install_pypeec(self):
@@ -608,6 +626,7 @@ class LoopPanel(QWidget, PartSelection):
         s.others = self.chk_others.isChecked()
         s.engine = self.cmb_engine.currentData() or "bars"
         s.slices = int(self.cmb_skin.currentData() or 1)
+        s.accuracy = self.cmb_accuracy.currentData() or "accurate"
         self._show_pypeec()
         s.layers = [self.lst_layers.item(i).text() for i in range(self.lst_layers.count())
                     if self.lst_layers.item(i).checkState() == Qt.Checked]
@@ -655,6 +674,9 @@ class LoopPanel(QWidget, PartSelection):
         self.cmb_skin.blockSignals(True)
         self._set_skin(s.slices)
         self.cmb_skin.blockSignals(False)
+        self.cmb_accuracy.blockSignals(True)
+        self.cmb_accuracy.setCurrentIndex(max(0, self.cmb_accuracy.findData(s.accuracy)))
+        self.cmb_accuracy.blockSignals(False)
         self.spin_radius.setEnabled(s.caps)
         self.chk_whole.setEnabled(s.caps)
         self._show_freqs()

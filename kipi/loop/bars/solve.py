@@ -978,7 +978,8 @@ def _near_slices(mesh, pm, first, count, taylor, delta, ex, progress) -> sp.csr_
 def extract(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int], crop,
             terminals: Sequence[pp.Terminal], freqs: Sequence[float], h_fine_mm: float,
             h_max_mm: float, refs: Optional[Dict[str, pp.Terminal]] = None, slices: int = 1,
-            refine: bool = True, log=None, progress=None) -> pp.Board:
+            refine: bool = True, log=None, progress=None, grade: Optional[float] = None
+            ) -> pp.Board:
     """The board N-port between ``terminals`` from the bar model, as a
     :class:`kipi.loop.peec.Board` (the PyPEEC engine's)."""
     from kipi.loop.bars import mesh as bm
@@ -990,7 +991,8 @@ def extract(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[i
             raise ValueError(f"{t.label()}: pads on several nets {sorted(ns)}")
         net_of[t] = ns.pop()
     mesh = bm.build(snap, nets, others, layers, crop, terminals, h_fine_mm, h_max_mm,
-                    slices=slices, refine=refine, log=log)
+                    slices=slices, refine=refine, log=log,
+                    grade=bm.GRADE if grade is None else grade)
     t_mesh = time.perf_counter() - t0
     t0 = time.perf_counter()
     refs, ports, Z, I = solve(mesh, terminals, net_of, freqs, refs, log, progress)

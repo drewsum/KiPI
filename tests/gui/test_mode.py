@@ -137,6 +137,24 @@ def test_the_loop_area_edges_are_set_in_the_peec_tab(window):
     assert [sp.value() for sp in lp.spin_edges] == [0.0] * 4
 
 
+def test_the_accuracy_is_set_in_the_peec_tab(window):
+    """Accuracy against speed: a choice saved into the loop setup, shown for the
+    adaptive bars only."""
+    lp = window.loop_panel
+    lp.setEnabled(True)
+    if lp.setup is None:
+        from kipi.dc.pi.model import PISetup
+        lp.setup = PISetup()
+    lp.cmb_engine.setCurrentIndex(lp.cmb_engine.findData("bars"))
+    lp.cmb_accuracy.setCurrentIndex(lp.cmb_accuracy.findData("balanced"))
+    assert lp.setup.loop.accuracy == "balanced"
+    assert lp._peec_form.isRowVisible(lp.cmb_accuracy)
+    lp.cmb_engine.setCurrentIndex(lp.cmb_engine.findData("bars_fixed"))
+    assert not lp._peec_form.isRowVisible(lp.cmb_accuracy)
+    lp.cmb_engine.setCurrentIndex(lp.cmb_engine.findData("bars"))
+    lp.cmb_accuracy.setCurrentIndex(lp.cmb_accuracy.findData("accurate"))
+
+
 def test_the_loop_panel_shows_the_model_size(app, no_3d, monkeypatch):
     """A moment after the setup changes, the size of the bar model: its bars, the memory
     it needs and the memory free. (The job runs here in this thread: a test that spins

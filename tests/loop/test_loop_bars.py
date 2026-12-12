@@ -403,3 +403,25 @@ def test_the_memory_need_counts_the_mesh_matrix_in_a_file():
     m = 10_000
     need, _ = bs.memory_need(mesh, np.ones(1, int), m)
     assert need > 8.0 * m * m
+
+
+def test_a_faster_accuracy_makes_a_coarser_mesh_near_the_accurate_one():
+    """Accuracy "fast" grows the cells four times as fast away from the loop's copper:
+    fewer mesh currents, and the loop's inductance within a few per cent."""
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "helpers")]
+    from noise_boards import buck_board
+    from test_loop_peec import _buck_loop
+
+    from kipi.loop.solver import build_mesh
+    snap = buck_board()
+    setup = _buck_loop(snap)
+    out = {}
+    for acc in ("accurate", "fast"):
+        setup.loop.accuracy = acc
+        mesh, plan, _model = build_mesh(snap, setup)
+        net_of = {t: next(iter({p.net for p in pp._pads(snap, t)})) for t in plan.terminals}
+        z = bs.solve(mesh, plan.terminals, net_of, [1e7])[2][1e7]
+        pm, _first, _count = bs._positions(mesh)
+        out[acc] = (bs.mesh_count(pm), np.diag(z).imag)
+    assert out["fast"][0] < 0.9 * out["accurate"][0]
+    assert np.allclose(out["fast"][1], out["accurate"][1], rtol=0.06)

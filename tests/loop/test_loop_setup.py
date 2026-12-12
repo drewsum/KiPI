@@ -22,6 +22,7 @@ def _setup():
     s.loop.probes.append(LoopProbe("Q2", PinRef("Q2", "SW", ["5"]), PinRef("Q2", "GND")))
     s.loop.layers = ["F.Cu", "In1.Cu"]
     s.loop.cell_mm = 0.1
+    s.loop.accuracy = "fast"
     return s
 
 
@@ -47,6 +48,7 @@ def test_a_file_without_a_loop_block_loads_with_the_defaults():
     s = PISetup.from_dict(d)
     assert s.loop.parts == [] and s.loop.probes == []
     assert s.loop.f_start_hz == 1e5 and s.loop.f_stop_hz == 1e8
+    assert s.loop.accuracy == "accurate"
     # The block is new keys only: files keep their format version, so older KiPIs still
     # open them (and ignore it).
     assert FORMAT_VERSION == 2

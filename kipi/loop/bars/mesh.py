@@ -37,6 +37,9 @@ GRADE = 0.25                    # a cell may grow by this much per mm from the l
 # (0.5 put a 2 mm microstrip's inductance 17 % under the uniform grid's; 0.25 within 0.1 %.
 # Since the jogs at the 2:1 steps, 0.5 still puts a plane pair's loop 1 to 3.5 % high,
 # the most over a 0.1 mm core, where 0.25 stays within 0.3 %.)
+# The accuracy the setup asks for, as a grading: "accurate" is GRADE; the others trade
+# accuracy for speed (Loop impedance's Accuracy setting, PEEC tab).
+GRADES = {"accurate": GRADE, "balanced": 0.5, "fast": 1.0}
 PLATING_MM = 0.025              # a plated hole's wall
 MAX_CELLS = 400_000
 # Cells across a track of the loop's: a narrower track than this many finest cells gets
@@ -284,11 +287,13 @@ def _fit_to_copper(rows: np.ndarray, axis: np.ndarray, layer: np.ndarray, net: L
 
 def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int], crop,
           terminals: Sequence[pp.Terminal], h_fine_mm: float, h_max_mm: float,
-          slices: int = 1, refine: bool = True, log=None) -> BarMesh:
+          slices: int = 1, refine: bool = True, log=None,
+          grade: float = GRADE) -> BarMesh:
     """Bars for the copper of ``nets`` (the loop's) and ``others`` on ``layers`` within
     ``crop`` (mm), finest (``h_fine_mm``) along the loop's copper edges and up to
     ``h_max_mm`` away from them; ``refine`` False: no finer cells along narrow tracks
-    either (with ``h_fine_mm`` = ``h_max_mm``, a uniform grid)."""
+    either (with ``h_fine_mm`` = ``h_max_mm``, a uniform grid). ``grade``: how fast the
+    cells grow away from the loop's copper (mm a mm; see :data:`GRADES`)."""
     lay = {c.id: c for c in snap.stackup.copper}
     crop_poly = box(*crop)
     all_nets = list(dict.fromkeys([*nets, *others]))
@@ -348,11 +353,11 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
             for le, g in edges.items():
                 dz = abs(z_mid[le] - z_mid[l])
                 d = np.minimum(d, np.hypot(shapely.distance(g, pk), dz))
-            target = h_fine + GRADE * np.maximum(0.0, d - s * 0.71)
+            target = h_fine + grade * np.maximum(0.0, d - s * 0.71)
             for ln, g, h in narrow:
                 if ln == l:
                     dn = shapely.distance(g, pk)
-                    target = np.minimum(target, h + GRADE * np.maximum(0.0, dn - s * 0.71))
+                    target = np.minimum(target, h + grade * np.maximum(0.0, dn - s * 0.71))
             qt.split(lv, [k for k, t in zip(keep, target) if s > t * 1.0001])
         qt.balance()
         # cells the balancing made that hold no copper
