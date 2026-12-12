@@ -20,7 +20,7 @@ and its DC, thermal, AC and coupled noise solvers work.
 solve the same Glasgow revC3 board, compared on DC drop pin by pin, board temperature,
 and AC impedance at the FPGA.
 
-KiPI is a power integrity analyzer that runs standalone or as a KiCad 9 and 10 IPC plugin. It has three
+KiPI is a power integrity analyzer that runs standalone or as a KiCad 9 and 10 IPC plugin. It has four
 analysis modes:
 
 * **DC: Voltage Drop.** Define voltage regulators (VRMs), loads (current into pins) and series
@@ -39,6 +39,12 @@ analysis modes:
   through capacitance, mutual inductance and shared ground. Each victim's receiver is
   checked against its logic family's noise margin, with the line held high and held low, and
   the 3D view shows where along its traces the noise couples in.
+* **Loop Impedance: The Inductance of Any Current Loop.** Put a probe between any two sets
+  of pads and name the parts and capacitors that close the loop: a converter's hot loop, a
+  gate drive loop, a decoupling capacitor's mounting, a snubber. KiPI solves the copper of
+  every net in the loop with a PEEC field solver, return currents in nearby planes included,
+  and gives the loop's inductance and resistance over frequency, the share of the current
+  each part carries, and the current density on every layer.
 
 **Learning KiPI? Follow the [Tutorial](https://drewsum.github.io/KiPI/tutorial.html)**: one
 real board set up and solved in DC, AC and Coupled Noise from scratch, every step
@@ -447,6 +453,103 @@ The mechanisms point to different fixes: capacitive noise comes from the switch 
 dV/dt, inductive noise from the hot loop's dI/dt and common noise from the switching
 current's return. **Report** and **Save results…** work as in the other modes.
 
+### 8. Loop Impedance
+
+Switch **Mode** to **Loop impedance**. This mode answers one question: what is the
+inductance and resistance of *this* current loop, as laid out? A loop is any closed path
+for a fast current. It can run through several nets, crossing between them through parts:
+a switch that is on, a resistor, a capacitor. KiPI makes no assumption about the circuit
+around it. A half bridge's hot loop is the classic case, but a gate loop, a decoupling
+capacitor's mounting or a snubber is set up the same way.
+
+**How it differs from Coupled Noise.** Coupled Noise starts from a switcher and asks what
+it does to its *neighbours*: the noise it couples onto signal nets through capacitance,
+mutual inductance and shared ground, checked against each receiver's noise margin. Loop
+Impedance looks at the loop *itself*: one number pair, L and R, that sets the overshoot and
+ringing on the switch node (V = L · dI/dt), the gate's edge, or how well a capacitor
+decouples. A small loop inductance is also what keeps coupled noise low, so the two modes
+go together: Loop Impedance to get the loop small, Coupled Noise to check what is left.
+
+![Loop impedance against coupled noise: one loop's own L and R from a probe, against an aggressor loop coupling onto a victim trace](docs/images/loop_vs_noise.png)
+
+**Where loop inductance matters:**
+
+* **Switching converters' hot loops.** In a buck, the input capacitor, high-side switch,
+  switch node, low-side switch and ground form the loop whose current changes in
+  nanoseconds at each edge. Its inductance sets the voltage spike across the switches, the
+  switch node ringing and much of the radiated noise. With GaN and fast silicon switches,
+  fractions of a nanohenry count.
+* **Gate loops.** Driver, gate resistor, gate, source and the return to the driver. The
+  loop's L slows the gate's edge and rings with the gate capacitance; a shared (non-Kelvin)
+  source return adds the power current's dI/dt to the gate drive.
+* **Decoupling capacitors.** A capacitor is only as good as the inductance of its pads,
+  vias and the plane path to the device it decouples. Loop Impedance gives that mounting
+  inductance for one capacitor and one device; **AC** mode gives the impedance of the
+  whole power distribution network.
+* **Snubbers and clamps.** A snubber placed far from its switch adds the very inductance it
+  was meant to damp.
+* **Comparing layouts.** Place a part two ways, solve both and compare L. The current
+  density shows where the loop is wide, where the return current detours around a gap in a
+  plane, and which capacitor carries the current.
+
+![Four loops set up in Loop Impedance: a buck's input loop, a gate loop, a decoupling capacitor's loop and a snubber loop, each with its probe and the parts that close it](docs/images/loop_examples.png)
+
+**Setting up a loop.** The **Loop impedance setup** has five tabs:
+
+* **Probes tab**: the port the loop is seen from, a **+** set and a **−** set of pads on
+  any nets. KiPI drives 1 A into the + pads and takes it back from the − pads, and the
+  loop's L and R are what that current sees. Several probes give their impedance matrix.
+* **Loop parts tab**: the parts that close the loop between two nets, each with side A and
+  side B pins and a state. **On**: a conducting switch or a resistor, with its resistance
+  and package inductance. **Short**: 0 Ω. **Open**: left out of the solve but kept in the
+  setup.
+* **Capacitors tab**: the same capacitor models as AC mode. **Capacitors with a model,
+  within** takes in every modelled capacitor on two of the loop's nets within that distance
+  of the probes' and parts' pads, and lists the ones it takes. Unticked **Include their
+  capacitance**, each capacitor is its ESR and ESL, as a hot loop's L is usually given; set
+  the ESL to 0 to see the board's copper alone.
+* **Sweep tab**: the frequency range, the plot's points per decade and how many field
+  solves per decade.
+* **PEEC tab**: the copper model (adaptive bars, built in; fixed-grid bars; or voxels from
+  the optional PyPEEC), its cell size, **Accuracy**, skin effect, how much copper around the
+  pads is solved, and the **Layers**. Tick the plane layers the return current runs in: a
+  ground plane 0.1 to 0.2 mm under a power layer cancels much of the loop's field, and the
+  solve only sees that if the plane is in it.
+
+The loop must close: the current from the probe's + pads has to find a way back to its −
+pads through copper, loop parts and capacitors. Parts that do not carry the edge's current
+stay out. For a buck's input loop, put the probe across the low-side switch (switch node to
+ground), make the high side a loop part that is **On**, and let the input capacitors close
+the loop from their models. The inductor is not part of it: it carries a steady current
+over the edge. A probe whose loop does not close gives a huge resistance and a meaningless
+inductance.
+
+Click **Solve loop**. The **Loop impedance** tab plots L(f) and R(f) for each probe (|Z|
+when the capacitances are included). The **Results** table gives each probe's L and R at
+the lowest and highest frequency solved, or the impedance matrix with several probes. The
+notes below it list the capacitors in the loop and each part's share of the current. Tick
+**Current density in 3D** for the current on each layer, per ampere into the probe, and
+**Arrows** for its direction.
+
+![U1's input loop on the coupled_noise example: the current density on F.Cu and on the In1 ground plane at 100 kHz and 100 MHz, beside the loop's L and R over frequency](docs/images/loop_example_density.png)
+
+The figure is the input loop of the `examples/validation/coupled_noise` board, with the
+probe across U1's VIN and GND pins and C1 closing the loop (its ESL set to 0, so only the
+copper counts). At 100 kHz the return current spreads through the ground plane by its
+resistance. At 100 MHz it gathers in the plane right under the VIN trace, the loop's
+area shrinks, and L falls from 1.74 nH to 1.17 nH. The inductance a fast edge sees is the
+high-frequency one.
+
+Tips for loops:
+
+* **Fill the zones.** A board whose zones are not filled has no pours, and the loop's return
+  path is missing from the solve. Refill the zones in KiCad (**B**) before solving.
+* **Solve what you will change.** Copy the setup, move a capacitor or add a via in KiCad,
+  solve again and compare: the difference between two layouts is more reliable than either
+  number on its own.
+* **Accuracy** trades the mesh's size for speed. **Fast** is good for trying layouts;
+  solve the final one with **Accurate**.
+
 ### Tips and troubleshooting
 
 * **A load shows DISCONNECTED** usually means unrouted copper, an unfilled zone, or a
@@ -543,6 +646,7 @@ step, **0**–**9** to jump to a phase, **F** to fit and **R** to reset.
 | `kipi/dc/` | DC analysis: conduction FEM, power-tree setup and solve, thermal, reports, results views and panel |
 | `kipi/ac/` | AC analysis: PDN impedance over frequency, field solver and sweep, targets, transient, report and panel |
 | `kipi/noise/` | Coupled Noise analysis: waveforms, hot loop parasitics, coupling extraction, victim solves, report and panel |
+| `kipi/loop/` | Loop Impedance analysis: loop parts and probes, the PEEC copper model (`bars/`, with PyPEEC optional), the circuit solve, current density and panel |
 | `kipi/gui/` | PySide6 application shell shared by every mode: main window, mode switch, 3D viewer, worker threads, About and Help |
 | `docs/help.html` | The user guide opened by **Help**; a single offline HTML file |
 | `docs/solver-guide.html` | The Solver Guide: PI background and how the solvers work |
