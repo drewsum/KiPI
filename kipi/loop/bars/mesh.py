@@ -34,13 +34,18 @@ MM = 1e-3
 RHO_CU = pp.RHO_CU
 H_MIN_MM = 0.02                 # the finest cell ever made
 GRADE = 0.25                    # a cell may grow by this much per mm from the loop's edges
-# (0.5 put a 2 mm microstrip's inductance 17 % under the uniform grid's; 0.25 within 0.1 %)
+# (0.5 put a 2 mm microstrip's inductance 17 % under the uniform grid's; 0.25 within 0.1 %.
+# Since the jogs at the 2:1 steps, 0.5 still puts a plane pair's loop 1 to 3.5 % high,
+# the most over a 0.1 mm core, where 0.25 stays within 0.3 %.)
 PLATING_MM = 0.025              # a plated hole's wall
 MAX_CELLS = 400_000
 # Cells across a track of the loop's: a narrower track than this many finest cells gets
 # cells of its width over this count along it (fewer break a diagonal track up, as one
 # joined only at the cells' corners), graded out to the finest cells around it.
 CELLS_PER_TRACE = 2
+# A narrow track's cells may be this much larger than its width over CELLS_PER_TRACE:
+# the levels under h_fine halve, and the next one down would quadruple their number.
+NARROW_SLACK = 1.3
 
 
 class MeshError(RuntimeError):
@@ -150,34 +155,40 @@ class _Quadtree:
 
 
 def _loop_edges(snap, nets: Sequence[str], layers: Sequence[int], crop_poly):
-    """The edges of the loop nets' copper on all modelled layers, projected, in the
-    crop (mm): where the size field is finest."""
-    lines = []
-    for net in nets:
-        for l in layers:
+    """The edges of the loop nets' copper in the crop (mm), by layer: where the size
+    field is finest."""
+    out = {}
+    for l in layers:
+        lines = []
+        for net in nets:
             g = net_layer_copper(snap, net, l, cut_drills=False)
             if g is not None and not g.is_empty:
                 g = g.intersection(crop_poly)
                 if not g.is_empty:
                     lines.append(g.boundary)
-    return shapely.union_all(lines) if lines else None
+        if lines:
+            out[l] = shapely.union_all(lines)
+            shapely.prepare(out[l])
+    return out
 
 
 def _narrow_tracks(snap, nets: Sequence[str], layers: Sequence[int], crop_poly,
-                   h_fine: float) -> List[Tuple[object, float]]:
-    """The loop's tracks too narrow for ``h_fine`` cells, by width: [(their copper, the
-    cell they need)], so the cells are fine where the track is, not all over the board."""
-    by_w: Dict[float, list] = {}
+                   h_fine: float) -> List[Tuple[int, object, float]]:
+    """The loop's tracks too narrow for ``h_fine`` cells, by layer and width: [(layer,
+    their copper, the cell they need)], so the cells are fine where the track is, on its
+    own layer, not all over the board. (A plane above or below takes its current across
+    the gap, which spreads it: the track's edges refine it as any edge of the loop's.)"""
+    by_w: Dict[Tuple[int, float], list] = {}
     for t in snap.tracks:
         if t.net in nets and t.layer in layers and t.width_mm / CELLS_PER_TRACE < h_fine:
-            by_w.setdefault(round(t.width_mm, 4), []).append(
+            by_w.setdefault((t.layer, round(t.width_mm, 4)), []).append(
                 shapely.LineString([t.start, t.end]).buffer(t.width_mm / 2))
     out = []
-    for w, geoms in sorted(by_w.items()):
+    for (l, w), geoms in sorted(by_w.items()):
         g = shapely.union_all(geoms).intersection(crop_poly)
         if not g.is_empty:
             shapely.prepare(g)
-            out.append((g, max(H_MIN_MM, w / CELLS_PER_TRACE)))
+            out.append((l, g, max(H_MIN_MM, w / CELLS_PER_TRACE)))
     return out
 
 
@@ -283,10 +294,17 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
     all_nets = list(dict.fromkeys([*nets, *others]))
     h_fine = max(H_MIN_MM, min(h_fine_mm, h_max_mm))
     narrow = _narrow_tracks(snap, nets, layers, crop_poly, h_fine) if refine else []
-    h_min = min([h_fine] + [h for _, h in narrow])
-    levels = max(0, math.ceil(math.log2(h_max_mm / h_min)))
-    s0 = h_min * (1 << levels)
+    h_min = min([h_fine] + [h for _, _, h in narrow])
+    # The cells are h_fine times a power of two, no larger than h_max, so the loop's
+    # edges get cells of h_fine (not the next power of two under it from the narrowest
+    # track's); the narrow tracks' cells are the levels under h_fine, the first within
+    # NARROW_SLACK of theirs.
+    up = max(0, math.floor(math.log2(h_max_mm / h_fine) + 1e-9))
+    down = max(0, math.ceil(math.log2(h_fine / (NARROW_SLACK * h_min)) - 1e-9))
+    levels = up + down
+    s0 = h_fine * (1 << up)
     edges = _loop_edges(snap, nets, layers, crop_poly)
+    z_mid = {l: lay[l].z_mid_mm for l in layers}
 
     copper: Dict[int, Dict[str, object]] = {}
     for l in layers:
@@ -322,14 +340,17 @@ def build(snap, nets: Sequence[str], others: Sequence[str], layers: Sequence[int
             if not keep:
                 continue
             kc = c[hit]
-            if edges is not None:
-                d = shapely.distance(edges, shapely.points(kc))
-            else:
-                d = np.full(len(kc), np.inf)
+            pk = shapely.points(kc)
+            # the distance to the nearest edge of the loop's copper, through the layers
+            # between: a plane's current under an edge on another layer spreads over
+            # about their distance apart, which a thin core keeps short
+            d = np.full(len(kc), np.inf)
+            for le, g in edges.items():
+                dz = abs(z_mid[le] - z_mid[l])
+                d = np.minimum(d, np.hypot(shapely.distance(g, pk), dz))
             target = h_fine + GRADE * np.maximum(0.0, d - s * 0.71)
-            if narrow:
-                pk = shapely.points(kc)
-                for g, h in narrow:
+            for ln, g, h in narrow:
+                if ln == l:
                     dn = shapely.distance(g, pk)
                     target = np.minimum(target, h + GRADE * np.maximum(0.0, dn - s * 0.71))
             qt.split(lv, [k for k, t in zip(keep, target) if s > t * 1.0001])

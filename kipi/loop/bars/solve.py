@@ -257,7 +257,7 @@ class _Dense:
             n_b = np.linalg.norm(b)
             self.converged = False
             for self.steps in range(1, REFINE_STEPS + 1):
-                r = b - (self.MtRM @ x + 1j * self.w * _rmul(self.MtLM, x))
+                r = b - (self.MtRM @ x + 1j * self.w * _rmul(self.MtLM, x, exact=True))
                 if np.linalg.norm(r) <= REFINE_TOL * n_b:
                     self.converged = True
                     break
@@ -297,7 +297,7 @@ class _Cholesky:
         return x[:, :p].astype(float) + 1j * x[:, p:].astype(float)
 
     def _mul(self, v: np.ndarray) -> np.ndarray:
-        return self.MtRM @ v + 1j * self.w * _rmul(self.MtLM, v)
+        return self.MtRM @ v + 1j * self.w * _rmul(self.MtLM, v, exact=True)
 
     def solve(self, b: np.ndarray) -> np.ndarray:
         x = np.zeros(b.shape, complex)
@@ -400,10 +400,13 @@ def solve_seconds(pm: BarMesh, m: int, n_freqs: int) -> float:
 
 def memory_need(pm: BarMesh, count: np.ndarray, m: int, ports: int = 1):
     """The memory (bytes) the solve of position mesh ``pm`` with ``m`` mesh currents
-    and ``ports`` ports needs, and whether its mesh matrix goes in a file. Unsliced, the
-    inductances are folded into the mesh matrix block by block as they come, so only
-    the mesh matrix (in a file when the disk has room for it), the single-precision
-    Cholesky factor and GMRES's vectors count. Sliced, the inductances per axis are
+    and ``ports`` ports needs, and whether its mesh matrix is summed in a file. Unsliced,
+    the inductances are folded into the mesh matrix block by block as they come, in
+    double precision (in a file when the disk has room for it, else in memory); the
+    solves then hold it in single precision with its single-precision Cholesky factor
+    and GMRES's vectors. Every GMRES step reads the whole mesh matrix, so it counts
+    whole even when it is a file's: a file larger than the memory free is read from the
+    disk at every step, and the solve crawls. Sliced, the inductances per axis are
     whole, three times over (the expansion's terms), with the mesh matrix and its
     factors."""
     sizes = [8.0 * int((pm.axis == a).sum()) ** 2 for a in (0, 1, 2)]
@@ -411,7 +414,12 @@ def memory_need(pm: BarMesh, count: np.ndarray, m: int, ports: int = 1):
     if (count == 1).all():
         on_disk = _disk_free() > 1.2 * 8.0 * m * m
         krylov = 2 * (GMRES_STEPS + 1) * 16.0 * m * max(1, ports)
-        need = (4.0 if on_disk else 12.0) * m * m + krylov
+        if SINGLE_MESH_MATRIX:
+            # single-precision matrix and factor; summed in memory, the double matrix
+            # is there too while it is copied to single
+            need = (8.0 if on_disk else 12.0) * m * m + krylov
+        else:
+            need = 12.0 * m * m + krylov
     else:
         need = 3 * sum(sizes) + 16.0 * m * m
     # The products' temporaries and the processes' own memory come on top.
@@ -476,6 +484,11 @@ def solve(mesh: BarMesh, terminals: Sequence[pp.Terminal], net_of: Dict[pp.Termi
     try:
         if (count == 1).all():
             MtLM, LIp = _direct_inductance(pm, M, Ip, ex, progress, scratch)
+            if SINGLE_MESH_MATRIX:
+                MtLM = _single(MtLM)
+                if scratch is not None:     # the file's pages, no longer read
+                    scratch.close()
+                    scratch = None
             if log:
                 log(f"  partial inductances and mesh matrix in {time.perf_counter() - t0:.1f} s"
                     + (f" on {ex._max_workers} processes" if ex is not None else "")
@@ -849,14 +862,53 @@ def _sliced(mesh, pm, first, count, M, Ip1, blocks, keep, ex, freqs, log, progre
     return Z, I
 
 
-def _rmul(A: np.ndarray, X: np.ndarray) -> np.ndarray:
+def _rmul(A: np.ndarray, X: np.ndarray, exact: bool = False) -> np.ndarray:
     """A @ X for a real A (double or single) and a real or complex X, in one pass over A
-    (the product is bound by reading A): the real and imaginary parts side by side."""
-    if not np.iscomplexobj(X):
-        return (A @ X.astype(A.dtype, copy=False)).astype(np.float64, copy=False)
+    (the product is bound by reading A): the real and imaginary parts side by side.
+    ``exact``: a single-precision A's entries are taken as they are, but the sums are
+    in double precision (single-precision sums would stop the refinement at about 1e-6)."""
+    cx = np.iscomplexobj(X)
     k = X.shape[1]
-    Y = A @ np.hstack([X.real, X.imag]).astype(A.dtype, copy=False)
-    return Y[:, :k] + 1j * Y[:, k:]
+    Xr = np.hstack([X.real, X.imag]) if cx else X
+    if exact and A.dtype != np.float64:
+        Y = _rmul64(A, np.asarray(Xr, np.float64))
+    else:
+        Y = (A @ Xr.astype(A.dtype, copy=False)).astype(np.float64, copy=False)
+    return Y[:, :k] + 1j * Y[:, k:] if cx else Y
+
+
+#: Rows of a single-precision matrix taken to double at a time, by each thread.
+RMUL_ROWS = 256
+
+
+def _rmul64(A: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """A @ X in double precision for a single-precision A, row block by row block on
+    threads (no double copy of A)."""
+    from concurrent.futures import ThreadPoolExecutor
+    m = A.shape[0]
+    Y = np.empty((m, X.shape[1]))
+
+    def rows(r0):
+        Y[r0:r0 + RMUL_ROWS] = A[r0:r0 + RMUL_ROWS].astype(np.float64) @ X
+
+    with ThreadPoolExecutor(max(1, _threads())) as ex:
+        list(ex.map(rows, range(0, m, RMUL_ROWS)))
+    return Y
+
+
+#: The mesh matrix Mᵀ L M is summed in double precision, then kept in single for the
+#: solves: half the memory, and its entries' rounding (a few parts in 1e8, each) moves
+#: the impedances by far less than the mesh does. The products with it sum in double.
+SINGLE_MESH_MATRIX = True
+
+
+def _single(A: np.ndarray) -> np.ndarray:
+    """A copy of ``A`` in single precision, row block by row block (no full-size double
+    temporaries; ``A`` may be a file's)."""
+    out = np.empty(A.shape, np.float32)
+    for r0 in range(0, len(A), 2048):
+        out[r0:r0 + 2048] = A[r0:r0 + 2048]
+    return out
 
 
 def _derivatives(F: np.ndarray, Fp: np.ndarray, eps: float, workers: int):

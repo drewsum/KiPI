@@ -184,9 +184,9 @@ def test_a_track_on_half_a_cell_keeps_its_width():
 
 
 def test_the_current_density_map_covers_all_the_copper():
-    """A narrow track makes the finest cells finer than the rest's, and not by a power
-    of two (0.1 against 0.15 mm): the map's grid follows the finest cell, so no row or
-    column of it between the 0.2 mm cells is left empty over the copper."""
+    """A narrow track makes the finest cells finer than the rest's (0.075 against
+    0.15 mm): the map's grid follows the finest cell, so no row or column of it between
+    the plate's cells is left empty over the copper."""
     from kipi.loop import fields as lf
     b = mb.Board("plate", mb.stackup())
     plate = box(0, 0, 6, 3)
@@ -198,7 +198,7 @@ def test_the_current_density_map_covers_all_the_copper():
     snap = b.snapshot()
     out = bs.extract(snap, ["GND"], [], [mb.F], (-0.5, -0.5, 9.5, 3.5),
                      [port.plus, port.minus], [1e6], 0.15, 0.2, refs={"GND": port.minus})
-    assert set(np.round(out.size, 6)) == {0.1, 0.2}
+    assert set(np.round(out.size, 6)) == {0.075, 0.15}
     res = pp.circuit(out, [], [port])
     m = lf.maps(out, res, ["P"], {c.id: (c.z_bottom_mm, c.z_top_mm)
                                   for c in snap.stackup.copper})[0]
@@ -335,3 +335,71 @@ def test_the_preconditioned_solve_matches_the_lu_and_falls_back_to_it(monkeypatc
     assert any("by LU" in line for line in logged)
     for f in freqs:
         assert np.abs(z[f] - z_lu[f]).max() <= 1e-8 * np.abs(z_lu[f]).max()
+
+
+def test_a_narrow_track_refines_its_own_layer_only():
+    """A track too narrow for the finest cells gets finer ones along it on its own
+    layer; the plane under it takes the track's edges as any of the loop's, not its
+    cells: the return current spreads over the gap between them."""
+    b = mb.Board("narrow", mb.stackup(diel=(0.3, 1.0, 0.2)))
+    b.zone("GND", mb.IN1, box(-1, -3, 11, 3))
+    b.track("GND", mb.F, 0.2, (0.0, 0.0), (10.0, 0.0))
+    b.pad("P", "1", "GND", box(0, -0.1, 0.3, 0.1), layers=(mb.F,))
+    b.pad("P", "2", "GND", box(0, -0.1, 0.3, 0.1), layers=(mb.IN1,))
+    b.via("GND", 9.9, 0.0, 0.1, 0.2, layers=(mb.F, mb.IN1))
+    t = [pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",))]
+    mesh = bm.build(b.snapshot(), ["GND"], [], [mb.F, mb.IN1], (-1.2, -3.2, 11.2, 3.2), t,
+                    0.25, 2.0)
+    top = mesh.cell_layer == mb.F
+    assert mesh.cell_size[top].min() < 0.13            # 0.2 mm over two cells, near enough
+    assert mesh.cell_size[~top].min() == pytest.approx(0.25)
+    assert mesh.cell_size.max() <= 2.0
+
+
+def test_the_cells_grow_with_the_distance_through_the_layers():
+    """The plane's cells under the loop's copper on another layer are graded by their
+    distance in space from its edges: a thicker gap makes coarser cells, a thin core as
+    fine ones as the copper above."""
+    counts = {}
+    for h in (0.1, 2.0):
+        b = mb.Board("gap", mb.stackup(diel=(h, 1.0, 0.2)))
+        b.zone("GND", mb.F, box(0, -1, 10, 1))
+        b.zone("GND", mb.IN1, box(-1, -6, 11, 6))
+        b.pad("P", "1", "GND", box(0, -1, 0.4, 1), layers=(mb.F,))
+        b.pad("P", "2", "GND", box(0, -1, 0.4, 1), layers=(mb.IN1,))
+        b.via("GND", 9.8, 0.0, 0.3, 0.6, layers=(mb.F, mb.IN1))
+        t = [pp.Terminal("P", ("1",)), pp.Terminal("P", ("2",))]
+        mesh = bm.build(b.snapshot(), ["GND"], [], [mb.F, mb.IN1], (-1.2, -6.2, 11.2, 6.2),
+                        t, 0.25, 2.0)
+        plane = mesh.cell_layer == mb.IN1
+        counts[h] = int((mesh.cell_size[plane] < 0.3).sum())
+    assert counts[2.0] < 0.7 * counts[0.1]
+
+
+def test_the_mesh_matrix_in_single_precision_keeps_the_impedances(monkeypatch):
+    """The mesh matrix summed in double and kept in single for the solves (half the
+    memory; its products summed in double) gives the double matrix's impedances."""
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "helpers")]
+    from noise_boards import buck_board
+    from test_loop_peec import _buck_loop
+
+    from kipi.loop.solver import build_mesh
+    snap = buck_board()
+    mesh, plan, _model = build_mesh(snap, _buck_loop(snap))
+    net_of = {t: next(iter({p.net for p in pp._pads(snap, t)})) for t in plan.terminals}
+    z = {}
+    for single in (False, True):
+        monkeypatch.setattr(bs, "SINGLE_MESH_MATRIX", single)
+        z[single] = bs.solve(mesh, plan.terminals, net_of, [1e5, 1e8])[2]
+    for f in (1e5, 1e8):
+        assert np.allclose(z[True][f], z[False][f], rtol=1e-5, atol=0)
+
+
+def test_the_memory_need_counts_the_mesh_matrix_in_a_file():
+    """GMRES reads the whole mesh matrix at every step: in a file, it still has to fit
+    in memory with the factor, or every step reads the disk."""
+    mesh = bm.BarMesh(np.zeros((1, 6)), np.zeros(1, int), np.ones(1), np.zeros(1, int),
+                      np.ones(1, int), 2, np.zeros(1, int), ["N"])
+    m = 10_000
+    need, _ = bs.memory_need(mesh, np.ones(1, int), m)
+    assert need > 8.0 * m * m
