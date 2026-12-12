@@ -78,14 +78,15 @@ class LoopPartEditor(LinkEditor):
             self.cmb_state.addItem(label, key)
         self.form.insertRow(1, "State", self.cmb_state)
         _tip(self.form, self.cmb_state,
-             "How the solve takes the part. On: a switch that conducts, its resistance (a "
-             "FET's Rds(on)) and package inductance between side A and side B. Short: 0 Ω. "
-             "Open: left out of the loop, kept in the setup.", ("loop_probe", "part"))
+             "How the solve takes the part. On: its resistance (a resistor's value, a "
+             "conducting switch's on-resistance) and package inductance between side A and "
+             "side B. Short: 0 Ω. Open: left out of the loop, kept in the setup.",
+             ("loop_probe", "part"))
         self.cmb_state.currentIndexChanged.connect(self._state_changed)
-        hint = QLabel("A part that closes the loop between two nets: the high-side FET that "
-                      "is on during the edge (drain pins on side A, source pins on side B), a "
-                      "jumper, a snubber's resistor. Capacitors come from their models "
-                      "(Capacitors tab).")
+        hint = QLabel("A part that closes the loop between two nets, with its pins on one "
+                      "net on side A and those on the other on side B: a switch that "
+                      "conducts while the loop's current flows, a resistor, a jumper, a "
+                      "connector. Capacitors come from their models (Capacitors tab).")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #999;")
         self.form.addRow(hint)
@@ -159,14 +160,16 @@ class LoopProbeEditor(_Editor):
         f.addRow("+ pins", self.plus)
         f.addRow("− pins", self.minus)
         tip(f, self.name, "A name for this probe, used in the results and the plot")
-        tip(f, self.plus, "The pads the probe drives current into, on any net: the low-side "
-                          "FET's pins on the switch node, say", ("loop_probe", "probe"))
-        tip(f, self.minus, "The pads the current comes back from, on any net: the low-side "
-                           "FET's source pins on ground, say", ("loop_probe", "probe"))
-        hint = QLabel("A high-frequency port between two sets of pads on any nets: across "
-                      "the low-side FET for a buck's commutation loop (with the high side On "
-                      "in Loop parts), or across a gate driver's output for a gate loop. "
-                      "Several probes give their impedance matrix.")
+        tip(f, self.plus, "The pads the probe drives current into, on any net: one side of "
+                          "the place where the loop is opened to look into it",
+            ("loop_probe", "probe"))
+        tip(f, self.minus, "The pads the current comes back from, on any net: the other "
+                           "side of that place", ("loop_probe", "probe"))
+        hint = QLabel("A high-frequency port between two sets of pads on any nets, where "
+                      "the loop is opened to look into it: across a device's supply pins for "
+                      "a decoupling loop, a driver's output for a gate loop, or a converter's "
+                      "low-side switch for its hot loop (with the high side On in Loop "
+                      "parts). Several probes give their impedance matrix.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #999;")
         f.addRow(hint)
@@ -224,8 +227,8 @@ class LoopPanel(QWidget, PartSelection):
         self.tabs.addTab(self._peec_tab(), "PEEC")
         for i, text in enumerate((
                 "Where the loop's impedance is looked into: a + and a − pad set on any nets",
-                "The parts that close the loop between nets: a FET that is on as its "
-                "Rds(on) and package inductance, shorts, and parts left open",
+                "The parts that close the loop between nets: a switch or resistor as its "
+                "resistance and package inductance, shorts, and parts left open",
                 "Which capacitors are in the loop, and their RLC models (shared with AC and "
                 "Coupled Noise)",
                 "The frequencies of the sweep, and where the copper is solved",
@@ -395,8 +398,8 @@ class LoopPanel(QWidget, PartSelection):
         self.spin_radius.setToolTip(art_tip(near, "cap_radius", "radius"))
         self.chk_whole.setToolTip(art_tip(
             "Unticked: each capacitor is its ESR and ESL, its capacitance a short at the "
-            "edges' frequencies, and the plot shows L(f), as a commutation loop's inductance "
-            "is given. Ticked: its whole model, capacitance and SPICE model included, and "
+            "edges' frequencies, and the plot shows L(f), as a loop's inductance is usually "
+            "given. Ticked: its whole model, capacitance and SPICE model included, and "
             "the plot shows |Z| with the decoupling's resonances.", "loop_probe", "cap"))
         self.spin_radius.valueChanged.connect(self._settings_changed)
         for chk in (self.chk_caps, self.chk_whole):
@@ -790,7 +793,7 @@ class LoopPanel(QWidget, PartSelection):
 
     def _new_probe(self):
         """A probe on the busiest part with pins on a ground and another ticked net (a
-        low-side FET, say), from that net to the ground."""
+        low-side switch, say), from that net to the ground."""
         net = self._first_net()
         if net is None:
             return None

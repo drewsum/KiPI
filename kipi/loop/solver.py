@@ -2,7 +2,7 @@
 PEEC N-port (:mod:`kipi.loop.peec`), closed through the loop parts and the capacitors with
 a model, seen from each probe.
 
-A switcher's commutation loop, for one, spans three nets (VIN, SW, GND) with the current
+Any loop is set up this way. A converter's hot loop, for one, spans three nets (VIN, SW, GND) with the current
 crossing between them through the switches: the high side as a loop part that is on
 (Rds(on) + package L), the input capacitors from their models, and a probe across the low
 side. The copper sets the rest, with the couplings between every pair of pads, so

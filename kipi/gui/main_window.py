@@ -335,8 +335,9 @@ class MainWindow(QMainWindow):
                 "ac": "AC power integrity: PDN impedance over frequency at probe points",
                 "noise": "Coupled Noise: a buck or boost switcher's waveforms and the noise "
                          "it couples onto signal nets",
-                "loop": "Loop impedance: the inductance and resistance of a current loop "
-                        "across several nets (a switcher's commutation loop), seen from "
+                "loop": "Loop impedance: the inductance and resistance of any current loop, "
+                        "on one net or across several (a hot loop, a gate loop, a decoupling "
+                        "capacitor's mounting), seen from "
                         "probes between any pads, with the copper solved by PEEC"}
         for key, label, _ in MODES:
             rb = QRadioButton(label, tb)

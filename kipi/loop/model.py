@@ -3,12 +3,12 @@ the probes it is looked into from, and the settings of its PEEC solve.
 
 It lives in the setup file's ``loop:`` block (:class:`kipi.dc.pi.model.PISetup`), next to
 the capacitor models it shares with AC and Coupled Noise. A *loop part* is a two-sided
-part that joins two nets in the loop: a switch that is on (its Rds(on) and package
-inductance), a short, or a part left open. Its sides and values are a series link's
+part that joins two nets in the loop: a switch that conducts or a resistor (its
+resistance and package inductance), a short, or a part left open. Its sides and values are a series link's
 (:class:`~kipi.dc.pi.model.DcLink`, edited with the same editor), kept apart from the
-setup's series links because a loop part is not one in DC: a FET's drain and source are
-not joined at DC. A *probe* is a high-frequency port: a ``+`` pad set and a ``-`` pad set,
-on any nets (across a low-side FET, say).
+setup's series links because a loop part is not one in DC: a switch's two sides are not
+joined at DC. A *probe* is a high-frequency port: a ``+`` pad set and a ``-`` pad set, on
+any nets, where the loop is opened to look into it.
 
 Nothing here imports the DC model at import time, so the setup can import this module.
 """
@@ -110,7 +110,7 @@ class LoopSetup:
     caps: bool = True
     cap_radius_mm: float = 10.0
     # The capacitors as their ESR and ESL only (False: the loop's inductance at every
-    # frequency, as a commutation loop's is given), or their whole model, capacitance
+    # frequency, as a loop's is usually given), or their whole model, capacitance
     # included (True: the impedance with the decoupling's resonances).
     cap_capacitance: bool = False
 
