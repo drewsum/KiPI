@@ -178,3 +178,29 @@ def test_the_loop_panel_shows_the_model_size(app, no_3d, monkeypatch):
     assert "bars" in lp.lbl_size.text() and "GB" in lp.lbl_size.text()
     lp.cmb_engine.setCurrentIndex(lp.cmb_engine.findData("pypeec"))
     assert lp.lbl_size.text() == "" and not lp._size_timer.isActive()
+
+
+def test_the_current_density_arrows_can_be_hidden(app, monkeypatch):
+    """Arrows, beside Current density in 3D: unticked, the map is drawn without them
+    (no direction left for the 3D view to draw)."""
+    import numpy as np
+
+    from kipi.loop import viz
+    from kipi.loop.gui import panel as lpanel
+    from kipi.noise.viz import FieldOverlay
+
+    def fake(result, keys):
+        return FieldOverlay("J", "A/mm²", np.zeros((4, 3)), 2, 2, np.ones(4),
+                            np.ones((4, 3)), (0.1, 1.0))
+    monkeypatch.setattr(viz, "field_overlay", fake)
+    lp = lpanel.LoopPanel()
+    lp.setEnabled(True)
+    lp.result = object()
+    assert not lp.chk_arrows.isEnabled()
+    lp.chk_fields.setChecked(True)
+    assert lp.chk_arrows.isEnabled() and lp.chk_arrows.isChecked()
+    assert np.linalg.norm(lp.fields_overlay().vectors, axis=1).all()
+    seen = []
+    lp.fields_changed.connect(lambda: seen.append(1))
+    lp.chk_arrows.setChecked(False)
+    assert seen and not np.linalg.norm(lp.fields_overlay().vectors, axis=1).any()

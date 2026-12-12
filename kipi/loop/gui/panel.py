@@ -292,12 +292,21 @@ class LoopPanel(QWidget, PartSelection):
                                    "into the probe) for the maps ticked below: each cell's "
                                    "strongest through the foil")
         self.chk_fields.toggled.connect(self._fields_toggled)
+        self.chk_arrows = QCheckBox("Arrows", g_res)
+        self.chk_arrows.setChecked(True)
+        self.chk_arrows.setEnabled(False)
+        self.chk_arrows.setToolTip("Draw the current's direction as arrows over the map")
+        self.chk_arrows.toggled.connect(lambda _: self.fields_changed.emit())
         self.lst_fields = QListWidget(g_res)
         self.lst_fields.setMaximumHeight(110)
         self.lst_fields.setToolTip("The probe, copper layer and frequency of each map; tick "
                                    "the ones to show")
         self.lst_fields.itemChanged.connect(lambda _: self.fields_changed.emit())
-        lr.addWidget(self.chk_fields)
+        row = QHBoxLayout()
+        row.addWidget(self.chk_fields)
+        row.addWidget(self.chk_arrows)
+        row.addStretch(1)
+        lr.addLayout(row)
         lr.addWidget(self.lst_fields)
         self.txt_notes = QLabel(g_res)
         self.txt_notes.setWordWrap(True)
@@ -884,6 +893,7 @@ class LoopPanel(QWidget, PartSelection):
     # ------------------------------------------------------------------ fields
     def _show_fields_row(self, on: bool):
         self.chk_fields.setVisible(on)
+        self.chk_arrows.setVisible(on)
         self.lst_fields.setVisible(on)
 
     def _fill_fields(self):
@@ -903,10 +913,12 @@ class LoopPanel(QWidget, PartSelection):
             self.lst_fields.addItem(it)
         self.lst_fields.blockSignals(False)
         self.lst_fields.setEnabled(self.chk_fields.isChecked())
+        self.chk_arrows.setEnabled(self.chk_fields.isChecked())
         self.fields_changed.emit()
 
     def _fields_toggled(self, on: bool):
         self.lst_fields.setEnabled(on)
+        self.chk_arrows.setEnabled(on)
         self.fields_changed.emit()
 
     def fields_overlay(self):
@@ -917,7 +929,10 @@ class LoopPanel(QWidget, PartSelection):
         keys = [self.lst_fields.item(i).data(Qt.UserRole)
                 for i in range(self.lst_fields.count())
                 if self.lst_fields.item(i).checkState() == Qt.Checked]
-        return field_overlay(self.result, keys)
+        ov = field_overlay(self.result, keys)
+        if ov is not None and not self.chk_arrows.isChecked():
+            ov.vectors = np.zeros_like(ov.vectors)      # the 3D view draws no arrow for these
+        return ov
 
     def held_results(self) -> Dict[str, object]:
         return {} if self.result is None else {"loop": self.result}
