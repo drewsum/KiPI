@@ -176,3 +176,21 @@ def test_tutorial_opens_the_installed_copy_or_else_online(monkeypatch):
     assert kipi_help.tutorial_url().endswith("tutorial.html")
     monkeypatch.setattr(kipi_help, "_DOCS", Path("no/such/folder"))
     assert kipi_help.tutorial_url() == kipi_help.TUTORIAL_ONLINE
+
+
+def test_command_line_page_ships_and_its_links_resolve():
+    """#270: the command line's page, linked from the guide."""
+    import re
+    path = kipi_help.help_path().parent / "cli.html"
+    text = path.read_text(encoding="utf-8")
+    ids = set(re.findall(r'\sid="([^"]+)"', text))
+    targets = set(re.findall(r'href="#([^"]+)"', text))
+    assert targets and targets <= ids, sorted(targets - ids)
+    # Every command and exit code is documented.
+    from kipi.__main__ import COMMANDS
+    for command in COMMANDS:
+        assert f'id="{command}"' in text, command
+    for code in ("<td>0</td>", "<td>1</td>", "<td>2</td>", "<td>3</td>", "<td>130</td>"):
+        assert code in text, code
+    assert 'href="help.html"' in text
+    assert 'href="cli.html"' in kipi_help.help_path().read_text(encoding="utf-8")

@@ -89,6 +89,19 @@ def default_ground(vrm: Optional[Vrm]) -> str:
     return vrm.ground.net if vrm is not None and vrm.ground else ""
 
 
+def pick_ground(snap: BoardSnapshot, setup: PISetup, vrm: Optional[Vrm]) -> str:
+    """The ground an AC solve of ``vrm``'s rail uses when none is named, as the AC panel
+    picks it: the setup's last one, else the VRM's ground net, else the first net the
+    board's names mark as a ground (of the setup's nets, if it has any); "" if none."""
+    want = setup.ac.ground or default_ground(vrm)
+    if want:
+        return want
+    from kipi.core.model.nets import classify_nets
+    kinds = classify_nets(snap)
+    nets = list(setup.nets) if setup.nets else sorted(kinds)
+    return next((n for n in nets if kinds.get(n) == "ground"), "")
+
+
 def rail_caps(snap: BoardSnapshot, setup: PISetup, rail: frozenset,
               gnd) -> Tuple[List[tuple], List[str]]:
     """Capacitors in the solve: [(ref, model, rail net, pads rail side, pads ground side)],

@@ -48,6 +48,13 @@ probes and targets, aggressors and victims.
 Setting up a board with an AI agent? Give it **[AGENTS.md](AGENTS.md)**: how to write
 KiPI's setup file from the board and its datasheets.
 
+**Solving from a script or CI? Use the [command line](https://drewsum.github.io/KiPI/cli.html)**
+([source](docs/cli.html)): `kipi dc solve`, `kipi ac solve` and `kipi noise solve` run a
+board's solves from its setup file without the window, write the results and reports, print
+a summary (or JSON), and exit non-zero when the board fails the setup's requirements.
+`kipi check` checks a setup against its board. Get the `kipi` command with
+`python kipi_launcher.py --install-cli`.
+
 New to KiPI? The **[user guide](https://drewsum.github.io/KiPI/help.html)** ([source](docs/help.html); also the **Help** button in KiPI, or
 **F1**) walks through every button, the workflows and what the results mean. Every
 control in KiPI has a tooltip. This README is an overview; the user guide has the details.
@@ -551,8 +558,10 @@ step, **0**–**9** to jump to a phase, **F** to fit and **R** to reset.
 | `kipi/ac/` | AC analysis: PDN impedance over frequency, field solver and sweep, targets, transient, report and panel |
 | `kipi/noise/` | Coupled Noise analysis: waveforms, hot loop parasitics, coupling extraction, victim solves, report and panel |
 | `kipi/gui/` | PySide6 application shell shared by every mode: main window, mode switch, 3D viewer, worker threads, About and Help |
+| `kipi/cli/` | The command line (`kipi dc\|ac\|noise solve\|report`, `check`, `describe`, `inventory`): no Qt, no window |
 | `docs/help.html` | The user guide opened by **Help**; a single offline HTML file |
 | `docs/solver-guide.html` | The Solver Guide: PI background and how the solvers work |
+| `docs/cli.html` | The command line: commands, options, exit codes and the JSON summary |
 | `kipi/compat.py` | Opens results files saved by earlier versions, from before modules moved |
 | `examples/` | Example boards as snapshots with their PI setups, and the scripts that generate them |
 

@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiPI Command Line</title>
+<meta name="description" content="Run KiPI's DC, AC and Coupled Noise solves, reports and setup checks from a terminal, a script or CI.">
+<style>
+:root {
+  --bg: #fbfbfa; --panel: #ffffff; --text: #1f2328; --muted: #5d646d; --border: #d9dce0;
+  --accent: #2f6fd0; --accent-soft: #e7effb; --code: #f1f2f4; --pass: #1f8a3b; --fail: #c62f2f;
+  --warn: #a86400; --note-bg: #f3f6fb; --tip-bg: #f1f8f2; --warn-bg: #fdf6ea;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17191c; --panel: #1f2226; --text: #e4e6e9; --muted: #9aa1aa; --border: #33373d;
+    --accent: #6ea8ff; --accent-soft: #233149; --code: #2a2e33; --pass: #5fd07a; --fail: #ff7070;
+    --warn: #f0b350; --note-bg: #1f2633; --tip-bg: #1c2a21; --warn-bg: #2d2619;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17191c; --panel: #1f2226; --text: #e4e6e9; --muted: #9aa1aa; --border: #33373d;
+  --accent: #6ea8ff; --accent-soft: #233149; --code: #2a2e33; --pass: #5fd07a; --fail: #ff7070;
+  --warn: #f0b350; --note-bg: #1f2633; --tip-bg: #1c2a21; --warn-bg: #2d2619;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.6 -apple-system, "Segoe UI", Roboto, Ubuntu, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, kbd {
+  font-family: Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; font-size: 0.9em;
+  background: var(--code); border-radius: 4px; padding: 1px 5px;
+}
+kbd { border: 1px solid var(--border); border-bottom-width: 2px; }
+.layout { display: flex; max-width: 1280px; margin: 0 auto; }
+nav#toc {
+  position: sticky; top: 0; align-self: flex-start; width: 270px; flex: none;
+  height: 100vh; overflow-y: auto; padding: 20px 16px 40px; border-right: 1px solid var(--border);
+}
+nav#toc .brand { font-weight: 700; font-size: 1.15em; margin-bottom: 2px; }
+nav#toc .sub { color: var(--muted); font-size: 0.85em; margin-bottom: 14px; }
+nav#toc ol { list-style: none; margin: 0; padding: 0; }
+nav#toc li { margin: 1px 0; }
+nav#toc ol ol { padding-left: 14px; font-size: 0.92em; }
+nav#toc a { display: block; padding: 2px 8px; border-radius: 5px; color: var(--text); }
+nav#toc a:hover { background: var(--accent-soft); text-decoration: none; }
+nav#toc .group { margin-top: 12px; color: var(--muted); font-size: 0.78em; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.06em; padding-left: 8px; }
+main { flex: 1; min-width: 0; padding: 24px 40px 80px; }
+h1 { font-size: 2em; margin: 0 0 4px; line-height: 1.2; }
+h2 { font-size: 1.45em; margin: 40px 0 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+h3 { font-size: 1.12em; margin: 22px 0 6px; }
+h4 { font-size: 1em; margin: 16px 0 4px; }
+.lead { color: var(--muted); font-size: 1.05em; margin-top: 0; }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 8px; }
+.toolbar button {
+  font: inherit; font-size: 0.9em; padding: 4px 12px; border-radius: 6px; cursor: pointer;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
+}
+.toolbar button:hover { border-color: var(--accent); }
+details {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  margin: 10px 0; padding: 0 16px;
+}
+details > summary {
+  cursor: pointer; padding: 10px 0; font-weight: 600; list-style: none; position: relative;
+  padding-left: 20px;
+}
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before {
+  content: "▸"; position: absolute; left: 0; color: var(--muted); transition: transform 0.15s;
+}
+details[open] > summary::before { transform: rotate(90deg); }
+details[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+details > .body { padding-bottom: 12px; }
+details details { background: transparent; }
+summary .hint { font-weight: 400; color: var(--muted); font-size: 0.9em; margin-left: 6px; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0 14px; font-size: 0.94em; }
+th, td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+th { background: var(--code); font-weight: 600; }
+td:first-child { white-space: nowrap; }
+td.wrap { white-space: normal; }
+.callout { border-left: 4px solid var(--accent); background: var(--note-bg); padding: 8px 14px;
+  border-radius: 0 6px 6px 0; margin: 12px 0; }
+.callout.tip { border-color: var(--pass); background: var(--tip-bg); }
+.callout.warn { border-color: var(--warn); background: var(--warn-bg); }
+.callout b:first-child { margin-right: 4px; }
+.pass { color: var(--pass); font-weight: 600; }
+.fail { color: var(--fail); font-weight: 600; }
+.warnc { color: var(--warn); font-weight: 600; }
+figure { margin: 12px 0 18px; }
+figure img { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; display: block; }
+figcaption { color: var(--muted); font-size: 0.88em; margin-top: 4px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+ol.steps > li { margin-bottom: 6px; }
+.diagram { font-family: Consolas, Menlo, monospace; font-size: 0.85em; line-height: 1.35;
+  background: var(--code); border-radius: 6px; padding: 12px; overflow-x: auto; white-space: pre; }
+.back { font-size: 0.85em; float: right; font-weight: 400; }
+@media (max-width: 900px) {
+  .layout { display: block; }
+  nav#toc { position: static; width: auto; height: auto; border-right: none;
+    border-bottom: 1px solid var(--border); padding: 16px; }
+  main { padding: 16px; }
+  .pair { grid-template-columns: 1fr; }
+  td:first-child { white-space: normal; }
+}
+@media print {
+  nav#toc, .toolbar { display: none; }
+  details { border: none; padding: 0; }
+}
+.eq { text-align: center; font-family: "Cambria Math", "STIX Two Math", Georgia, serif;
+  font-size: 1.08em; margin: 10px 0; }
+figure svg { display: block; max-width: 760px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 6px; }
+.svg-cu { fill: #c8793c; fill-opacity: 0.28; stroke: #b5651d; stroke-width: 1.5; }
+.svg-mesh { fill: none; stroke: var(--muted); stroke-width: 0.5; stroke-opacity: 0.85; }
+.svg-pad { fill: var(--accent); fill-opacity: 0.25; stroke: var(--accent); stroke-width: 1.5; }
+.svg-hole { fill: var(--panel); stroke: #b5651d; stroke-width: 1.5; }
+.svg-axis { stroke: var(--muted); stroke-width: 1.2; }
+.svg-target { stroke: var(--fail); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.svg-curve { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.svg-label { fill: var(--muted); font-size: 12px; font-family: inherit; }
+pre.diagram { white-space: pre; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav id="toc" aria-label="Contents">
+  <div class="brand">KiPI Command Line</div>
+  <div class="sub">Solves and reports without the window</div>
+  <ol>
+    <li class="group">Start here</li>
+    <li><a href="#what">What it does</a></li>
+    <li><a href="#install">Getting the kipi command</a></li>
+    <li><a href="#quick">Quick start</a></li>
+    <li class="group">Commands</li>
+    <li><a href="#dc">kipi dc</a></li>
+    <li><a href="#ac">kipi ac</a></li>
+    <li><a href="#noise">kipi noise</a></li>
+    <li><a href="#check">kipi check</a></li>
+    <li><a href="#describe">kipi describe</a></li>
+    <li><a href="#inventory">kipi inventory</a></li>
+    <li><a href="#gui">kipi gui</a></li>
+    <li class="group">Reference</li>
+    <li><a href="#outputs">Output options</a></li>
+    <li><a href="#exit">Exit codes</a></li>
+    <li><a href="#json">JSON summary</a></li>
+    <li><a href="#ci">In CI</a></li>
+    <li><a href="#agents">With an AI agent</a></li>
+    <li class="group">More</li>
+    <li><a href="help.html">User guide ↗</a></li>
+    <li><a href="https://github.com/drewsum/KiPI/blob/main/AGENTS.md">AGENTS.md ↗</a></li>
+  </ol>
+</nav>
+<main>
+<h1>KiPI Command Line</h1>
+<p class="lead">Run KiPI's DC, AC and Coupled Noise solves from a terminal, a script or CI:
+each reads a board and its setup file, writes the same results files and reports the
+window does, prints a summary, and exits with a code that says whether the board meets the
+setup's requirements.</p>
+<div class="toolbar">
+  <button type="button" id="theme">Toggle light/dark</button>
+</div>
+
+<h2 id="what">What it does</h2>
+<p>The command line runs the solves you set up in KiPI's window, without the window
+(<a href="https://github.com/drewsum/KiPI/issues/270">#270</a>):</p>
+<ul>
+  <li><b>Solves</b>: DC (with the electro-thermal co-simulation where the setup turns it
+    on), AC PDN impedance, and Coupled Noise.</li>
+  <li><b>Results and reports</b>: the results files the window opens, HTML or PDF reports,
+    CSV and Touchstone exports, and a report from a results file saved earlier.</li>
+  <li><b>Checks</b>: a setup against its board, what a setup holds, and a board's
+    parts and pads, for writing a setup.</li>
+</ul>
+<p class="callout"><b>Parameters come from the setup file.</b> There are no options for
+VRMs, loads, tolerances, mesh, sweep or any other simulation parameter: set them in KiPI's
+window, or write the setup file by hand (<a href="https://github.com/drewsum/KiPI/blob/main/AGENTS.md">AGENTS.md</a>
+describes every key). The options choose only which solve runs and where its files go.
+The command line <b>never writes the setup file</b>.</p>
+
+<h2 id="install">Getting the kipi command</h2>
+<ul>
+  <li><b>KiPI set up by its launcher</b> (the usual install): run
+    <code>python kipi_launcher.py --install-cli</code> once from the KiPI folder. It writes a
+    <code>kipi</code> command (<code>kipi.cmd</code> on Windows) into KiPI's data folder and
+    puts it on your PATH: Windows adds the folder to your user PATH (open a new terminal
+    after), macOS and Linux link it from <code>~/.local/bin</code>. The launcher keeps it
+    pointing at KiPI's environment each time it sets up.</li>
+  <li><b>pip</b>: <code>pip install .</code> in the KiPI folder gives a <code>kipi</code>
+    command in that Python.</li>
+  <li><b>Without either</b>: <code>python -m kipi …</code> with KiPI's environment's Python
+    (<code>%LOCALAPPDATA%\KiPI\venv\Scripts\python.exe</code> on Windows,
+    <code>~/.local/share/kipi/venv/bin/python</code> on Linux,
+    <code>~/Library/Application Support/KiPI/venv/bin/python</code> on macOS), run from the
+    KiPI folder or with <code>PYTHONPATH</code> set to it.</li>
+</ul>
+<p><code>kipi</code> alone, or <code>kipi BOARD</code>, still opens the window as before.</p>
+
+<h2 id="quick">Quick start</h2>
+<pre class="diagram">kipi check MyBoard.kicad_pcb                 # is the setup consistent with the board?
+kipi dc solve MyBoard.kicad_pcb              # DC drop: results + report beside the setup
+kipi ac solve MyBoard.kicad_pcb --all        # every rail with an AC probe
+kipi noise solve MyBoard.kicad_pcb --json    # Coupled Noise, summary as JSON
+kipi dc report MyBoard.kicad_pcb MyBoard_2026-12-13_101500.kipi-dc-results</pre>
+<p>BOARD is any board KiPI opens: <code>.kicad_pcb</code> (zones filled and saved in
+KiCad), ODB++ (<code>.zip</code>, <code>.tgz</code> or folder), HyperLynx
+<code>.hyp</code>, EasyEDA Pro <code>.epro2</code> or a KiPI snapshot
+(<code>.kipi.json.gz</code>). Its setup is <code>&lt;board stem&gt;.kipi-setup.yml</code>
+beside it, as the window finds it, or the file given with <code>--setup</code>.</p>
+<p>Progress goes to stderr and the summary to stdout, so <code>--json</code> output can be
+piped straight into another program. <code>-q</code> keeps only warnings and errors on
+stderr; <code>-v</code> adds debug messages.</p>
+
+<h2 id="dc">kipi dc</h2>
+<pre class="diagram">kipi dc solve BOARD [--setup FILE] [--thermal | --no-thermal] [output options] [--csv]
+kipi dc report BOARD RESULTS [--out DIR | -o FILE] [--format html|pdf] [--no-stamp] [--json]</pre>
+<p><code>solve</code> solves the power tree, as the DC panel's Solve button does. The
+electro-thermal co-simulation runs when the setup's thermal settings turn it on;
+<code>--thermal</code> or <code>--no-thermal</code> runs it or not regardless.
+<code>--csv</code> also writes the result tables (loads, VRMs, DC parts, pins, vias,
+losses, copper temperature) as CSV files.</p>
+<p>Judged: each load's worst pin against its tolerance, each VRM's output current against
+its current limit and its input against its input range (and an LDO's dropout), each via
+against the via current limit, and copper temperature against the thermal limits.</p>
+<p><code>report</code> writes the report of a DC results file saved by the window or by
+<code>solve</code>, and judges it again with the setup saved in the file. It needs the
+board too: the report draws from it.</p>
+
+<h2 id="ac">kipi ac</h2>
+<pre class="diagram">kipi ac solve BOARD [--setup FILE] [--rail VRM ... | --all] [--ground NET]
+                    [--dc-results FILE | --no-dc] [output options] [--csv] [--touchstone]
+kipi ac report BOARD RESULTS [--rail VRM ...] [--out DIR | -o FILE] [--format html|pdf] [--json]</pre>
+<p>Sweeps the PDN impedance of one or more rails. A rail is named by the VRM that drives
+it. Without <code>--rail</code>: the rail the setup last solved, else every rail with an AC
+probe on it; <code>--all</code> always takes every rail with a probe. The ground is
+<code>--ground</code>, else the setup's, else the VRM's ground net.</p>
+<p>The AC solve builds on a DC solution (the capacitors' DC bias, diode currents, and
+copper temperature when the AC settings ask for the thermal solve's), as the window uses
+its last DC solve. By default a DC solve runs first; <code>--dc-results</code> uses one
+saved, and <code>--no-dc</code> none. A DC solve that cannot run is a warning, not an
+error.</p>
+<p>Judged: each probe's impedance against its target, above the VRM's bandwidth. All
+rails go into one results file, with a report per rail. <code>--csv</code> writes each
+rail's impedance at every frequency; <code>--touchstone</code> each probe's as a
+<code>.s1p</code>.</p>
+
+<h2 id="noise">kipi noise</h2>
+<pre class="diagram">kipi noise solve BOARD [--setup FILE] [--aggressor NAME ... | --all]
+                       [--dc-results FILE | --no-dc] [output options]
+kipi noise report BOARD RESULTS [--aggressor NAME ...] [--out DIR | -o FILE] [--format html|pdf] [--json]</pre>
+<p>Solves the Coupled Noise of one or more aggressors: without <code>--aggressor</code>, the
+one the setup last solved, else every aggressor (<code>--all</code>: always every one).
+The DC solution is as for <code>kipi ac</code>. Judged: each victim's peak noise against
+its noise margin.</p>
+
+<h2 id="check">kipi check</h2>
+<pre class="diagram">kipi check BOARD [--setup FILE] [--json]</pre>
+<p>Checks the setup without solving: every reference, net and pad it names against the
+board (as AGENTS.md's check script did), then what would stop each solve: the DC checks,
+the AC checks of every rail with a probe, and the Coupled Noise checks of every aggressor.
+It prints <code>OK</code> and exits 0, or lists the problems and exits 1.</p>
+
+<h2 id="describe">kipi describe</h2>
+<pre class="diagram">kipi describe BOARD [--setup FILE] [--json]</pre>
+<p>What the board and its setup hold: copper layers, VRMs (the names
+<code>--rail</code> takes), loads, series links, AC probes, aggressors (the names
+<code>--aggressor</code> takes), victims, and whether the thermal co-simulation is on.</p>
+
+<h2 id="inventory">kipi inventory</h2>
+<pre class="diagram">kipi inventory BOARD [--json]</pre>
+<p>Every footprint with its value and nets, then every net with each part's pads on it:
+the references, nets and pad numbers a setup's pin references name.</p>
+
+<h2 id="gui">kipi gui</h2>
+<pre class="diagram">kipi gui [BOARD] [--snapshot FILE] [--dump FILE] [--refill] [--debug]</pre>
+<p>The window, with the options <code>kipi</code> had before the command line;
+<code>kipi BOARD</code> is the same. Use <code>kipi gui</code> for a board file named
+like a command.</p>
+
+<h2 id="outputs">Output options</h2>
+<table>
+<tr><th>Option</th><th>Meaning</th></tr>
+<tr><td><code>--out DIR</code></td><td class="wrap">Folder for the files written. Default: the
+setup file's folder, where the window puts reports (a report command: the results file's
+folder).</td></tr>
+<tr><td><code>--results / --no-results</code></td><td class="wrap">Save a results file the
+window can open (default: on).</td></tr>
+<tr><td><code>--report / --no-report</code></td><td class="wrap">Write the report (default:
+on).</td></tr>
+<tr><td><code>--format html|pdf</code></td><td class="wrap">The report's format. Default: the
+setup's report format. PDF needs no window or display; where Qt cannot make one, the
+report is written as HTML instead, with a warning.</td></tr>
+<tr><td><code>--stamp / --no-stamp</code></td><td class="wrap">Time stamps in file names, as
+the window writes them (default), or fixed names
+(<code>MyBoard.kipi-dc-results</code>, <code>MyBoard_kipi_report.html</code>) that a script
+or CI can find; a fixed name is overwritten by the next run.</td></tr>
+<tr><td><code>-o FILE</code></td><td class="wrap">Report commands: the report's file (one
+rail or aggressor); its extension sets the format.</td></tr>
+<tr><td><code>--json</code></td><td class="wrap">The summary as JSON on stdout.</td></tr>
+<tr><td><code>-q</code>, <code>-v</code></td><td class="wrap">Quieter or more detailed
+stderr. KiPI's session log (in the temporary folder's <code>kipi</code> folder) has every
+message either way.</td></tr>
+</table>
+
+<h2 id="exit">Exit codes</h2>
+<table>
+<tr><th>Code</th><th>Meaning</th></tr>
+<tr><td>0</td><td class="wrap">Solved, and everything judged <span class="pass">PASS</span>es.
+Anything without a requirement (a load with no tolerance, a probe with no target) is not
+judged and does not fail.</td></tr>
+<tr><td>1</td><td class="wrap">Solved, and something <span class="fail">FAIL</span>s the
+setup's requirements: a load's tolerance, a VRM's current limit or input range, the via
+current limit, a thermal limit, a probe's target or a victim's noise margin.
+<code>kipi check</code>: problems found.</td></tr>
+<tr><td>2</td><td class="wrap">A usage error, or a board, setup or results file that does
+not exist or cannot be read.</td></tr>
+<tr><td>3</td><td class="wrap">A solve could not run: the setup is incomplete or
+inconsistent, the mesh failed, or the solver did. With several rails or aggressors the
+others are still solved, written and judged, and 3 takes precedence over 1.</td></tr>
+<tr><td>130</td><td class="wrap">Interrupted (Ctrl+C).</td></tr>
+</table>
+<p>A report command exits as the solve did, judged from the setup saved in the results
+file. The JSON summary's <code>passed</code> always agrees with the exit code:
+<code>true</code> for 0, <code>false</code> for 1, <code>null</code> when nothing was
+judged.</p>
+
+<h2 id="json">JSON summary</h2>
+<p>Every solve and report command prints the same frame, and the verdicts of its mode.
+Numbers are SI (V, A, Ω, Hz, °C); a value that could not be worked out is
+<code>null</code>. A verdict (<code>passed</code>) is <code>true</code>,
+<code>false</code>, or <code>null</code> when nothing was judged.</p>
+<pre class="diagram">{
+  "kipi": "1.1.0", "mode": "dc", "board": "MyBoard.kicad_pcb",
+  "setup": "/path/MyBoard.kipi-setup.yml", "passed": false,
+  "files": ["/path/MyBoard.kipi-dc-results", "/path/MyBoard_kipi_report.html"],
+  "errors": [],                                  // solves that could not run: {name, error}
+  "thermal_solved": false,
+  "loads": [{"name": "U1 VCCINT", "group": "+1V0", "current_a": 2.4, "nominal_v": 1.0,
+             "v_worst_v": 0.981, "v_low_v": 0.981, "v_high_v": 0.999,
+             "limit_low_v": 0.97, "limit_high_v": 1.03, "tolerance": "±3 %",
+             "drop_v": 0.019, "drop_pct": 1.9, "margin_v": 0.011, "status": "",
+             "passed": true}],
+  "vrms": [{"name": "U5", "kind": "smps", "v_set_v": 1.0, "v_out_v": 1.0, "i_out_a": 2.4,
+            "v_in_v": 5.0, "i_in_a": 0.53, "p_loss_w": 0.27, "current_limit_a": 3.0,
+            "regulation": "", "passed": true}],
+  "vias": {"limit_a": 1.0, "count": 118, "max_a": 2.73, "passed": false,
+           "failed": [{"group": "VCORE", "label": "via", "kind": "via", "x_mm": 41.2,
+                       "y_mm": 30.5, "drill_mm": 0.3, "current_a": 2.73}]},
+  "thermal": null,                               // or {"layers": [...], "passed": ...}
+  "warnings": [], "solve_s": 4.2
+}</pre>
+<p><code>kipi ac</code> gives <code>"rails": [{"rail", "rail_nets", "ground", "passed",
+"probes": [{"name", "worst_ohm", "at_hz", "target_ohm", "passed"}], "missing_caps",
+"warnings"}]</code>, where <code>worst_ohm</code> is the impedance where it comes closest to
+(or goes furthest over) the target, at <code>at_hz</code>. <code>kipi noise</code> gives
+<code>"aggressors": [{"aggressor", "vrm", "passed", "victims": [{"name", "net",
+"peak_v", "margin_v", "ratio", "dominant", "scanned", "passed"}], "warnings"}]</code>.
+Report commands add <code>"results"</code>, the file judged.</p>
+
+<h2 id="ci">In CI</h2>
+<p>Commit the setup file beside the board, and run the solves on every change. With
+<code>--no-stamp</code> the files have fixed names to keep as artifacts; the exit code
+fails the job when the board stops meeting its requirements.</p>
+<pre class="diagram">kipi check board/MyBoard.kicad_pcb
+kipi dc solve board/MyBoard.kicad_pcb --out pi-results --no-stamp --json &gt; pi-results/dc.json
+kipi ac solve board/MyBoard.kicad_pcb --all --out pi-results --no-stamp --json &gt; pi-results/ac.json</pre>
+<p class="callout warn"><b>Fill the zones first.</b> A <code>.kicad_pcb</code> is read as
+saved: fill its zones in KiCad (or with <code>kicad-cli</code>) before committing, or
+export a snapshot from KiPI. An unfilled zone has no copper to solve.</p>
+
+<h2 id="agents">With an AI agent</h2>
+<p>An agent can take a board from nothing to a judged result: <code>kipi inventory</code>
+for the parts, nets and pads; write <code>&lt;board&gt;.kipi-setup.yml</code> following
+<a href="https://github.com/drewsum/KiPI/blob/main/AGENTS.md">AGENTS.md</a>;
+<code>kipi check</code> until it prints <code>OK</code>; then <code>kipi dc solve
+--json</code> (and <code>ac</code>, <code>noise</code>), reading the verdicts and margins
+from the JSON. Estimated values in the setup still need an engineer's review: a PASS is
+only as good as the currents and tolerances it was judged with.</p>
+</main>
+
+</div>
+<script>
+(function () {
+  var root = document.documentElement;
+  try {
+    var saved = localStorage.getItem("kipi-help-theme");
+    if (saved) root.setAttribute("data-theme", saved);
+  } catch (e) {}
+  document.getElementById("theme").onclick = function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") &&
+      window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("kipi-help-theme", next); } catch (e) {}
+  };
+})();
+</script>
+</body>
+</html>

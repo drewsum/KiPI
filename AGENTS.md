@@ -47,7 +47,8 @@ saved setup again. Otherwise the next solve overwrites your edits.
 
    If something is missing, ask the user. Do not invent currents or tolerances; when
    you must estimate, say so in your reply and give the source of the estimate.
-2. **Take an inventory of the board** with the script in [§15.1](#151-board-inventory).
+2. **Take an inventory of the board** with `kipi inventory <board>` (or the script in
+   [§15.1](#151-board-inventory)).
    Every `ref`, `net` and pad number in the setup must match the board exactly (case
    included).
 3. **Draw the power tree** before writing YAML: each source → regulator → rail → loads,
@@ -55,9 +56,15 @@ saved setup again. Otherwise the next solve overwrites your edits.
    diodes) between nets.
 4. **Write the setup**, starting with [§4](#4-nets) to [§7](#7-series-links-links), then the AC and
    Coupled Noise sections if the user wants those analyses.
-5. **Validate** with the script in [§15.2](#152-validate-a-setup), and fix every error.
-6. **Hand over:** tell the user to open (or reload) the board in KiPI and solve. Point
-   out every value you estimated rather than read from a document.
+5. **Validate** with `kipi check <board>` (or the script in
+   [§15.2](#152-validate-a-setup)), and fix every error until it prints `OK`.
+6. **Solve**, if the user wants results now: `kipi dc solve <board> --json` (and
+   `kipi ac solve`, `kipi noise solve`). Read the verdicts and margins from the JSON; the
+   exit code is 0 when everything judged passes, 1 when something fails the setup's
+   requirements, 3 when the solve cannot run (see [§15](#15-scripts)).
+7. **Hand over:** tell the user to open (or reload) the board in KiPI to look at the
+   results, or solve there. Point out every value you estimated rather than read from a
+   document.
 
 ## 3. File basics
 
@@ -748,7 +755,25 @@ The keys are those of a `caps` entry ([§9](#9-ac-capacitor-models-caps)) withou
 
 ## 15. Scripts
 
-Run these with a Python that has KiPI's packages: KiPI's environment
+KiPI's command line ([docs/cli.html](https://drewsum.github.io/KiPI/cli.html)) does what
+these scripts do, and solves:
+
+```sh
+kipi inventory MyBoard.kicad_pcb [--json]     # §15.1: parts, nets and pads
+kipi check MyBoard.kicad_pcb [--json]         # §15.2, plus the AC and noise checks
+kipi describe MyBoard.kicad_pcb [--json]      # what the setup holds: VRM, aggressor names
+kipi dc solve MyBoard.kicad_pcb --json        # results, report and verdicts
+kipi ac solve MyBoard.kicad_pcb --all --json
+kipi noise solve MyBoard.kicad_pcb --all --json
+```
+
+It never writes the setup file. The `kipi` command comes from
+`python kipi_launcher.py --install-cli` or `pip install .`; otherwise run
+`python -m kipi ...` with KiPI's Python, as below. Exit codes: 0 everything judged
+passes, 1 something fails (`check`: problems found), 2 an input cannot be read, 3 a solve
+cannot run.
+
+Run these scripts with a Python that has KiPI's packages: KiPI's environment
 (`~/.local/share/kipi/venv/bin/python` on Linux,
 `~/Library/Application Support/KiPI/venv/bin/python` on macOS,
 `%LOCALAPPDATA%\KiPI\venv\Scripts\python.exe` on Windows), or any Python 3.10–3.13
@@ -853,7 +878,7 @@ You can also build or change a setup in Python (`PISetup.load`, edit the datacla
       Recommended Operating Conditions.
 - [ ] Capacitor ESL is the part's own, not mounted; models are split by case size.
 - [ ] Every VRM on a rail to be AC-solved has `bandwidth_khz`.
-- [ ] `check_setup.py` prints `OK`.
+- [ ] `kipi check` (or `check_setup.py`) prints `OK`.
 - [ ] Your reply lists every value you estimated.
 
 ## 17. Complete example

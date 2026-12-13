@@ -123,6 +123,7 @@ ol.steps > li { margin-bottom: 6px; }
     <li><a href="#overview">What KiPI does</a></li>
     <li><a href="#quickstart">Quick start</a></li>
     <li><a href="tutorial.html">Tutorial ↗</a></li>
+    <li><a href="cli.html">Command line ↗</a></li>
     <li><a href="#window">The main window</a></li>
     <li class="group">Interface reference</li>
     <li><a href="#toolbar">Toolbar</a></li>
@@ -233,6 +234,10 @@ and AC solvers work.</p>
 and solves one real board from scratch in all three modes, DC, AC and Coupled Noise, with a
 screenshot of every step: VRMs, series links, loads, capacitor models read off a datasheet,
 probes and targets, aggressors and victims.</p>
+<p class="callout"><b>Solving from a script or CI?</b> The <a href="cli.html">command
+line</a> runs the DC, AC and Coupled Noise solves of a board and its setup file without the
+window, writes their results and reports, and exits non-zero when the board fails the
+setup's requirements.</p>
 <table>
   <tr><th>Mode</th><th>Question it answers</th><th>What you get</th></tr>
   <tr><td><b>DC</b></td><td class="wrap">With every load drawing its current, what voltage

@@ -4,6 +4,27 @@ All notable changes to KiPI, newest first. Each minor version is one development
 The code's version number went from 0.1.0 straight to 0.5.0, so 0.2.0 to 0.4.0 name
 milestones rather than versions that were ever set.
 
+## 1.1.0
+
+### Added
+- **A command line: KiPI's solves without the window** (#270). `kipi dc solve`,
+  `kipi ac solve` and `kipi noise solve` read a board (any format KiPI opens) and its
+  `<board>.kipi-setup.yml`, solve, and write the results file and report the window
+  would (HTML, or PDF with no display); `kipi dc|ac|noise report` writes the report of a
+  results file saved earlier. Each prints a summary of every verdict, or `--json` for
+  scripts and AI agents, and exits 0 when everything judged passes, 1 when anything fails
+  the setup's requirements (load tolerances, VRM current limits and input ranges, the via
+  current limit, thermal limits, probe targets, victim noise margins), 2 when an input
+  cannot be read and 3 when a solve cannot run, so CI can gate a board on them.
+  Simulation parameters come only from the setup file, which the command line never
+  writes; its options choose which rails or aggressors to solve, the thermal
+  co-simulation, the output folder and format, CSV and Touchstone exports and fixed file
+  names (`--no-stamp`). `kipi check` checks a setup against its board (every reference,
+  net and pad, and what would stop each solve), `kipi describe` lists what a setup holds
+  and `kipi inventory` a board's parts, nets and pads. `kipi BOARD` still opens the
+  window; `python kipi_launcher.py --install-cli` puts the `kipi` command on the PATH.
+  See [docs/cli.html](cli.html). Click is a new dependency.
+
 ## 1.0.3
 
 ### Added

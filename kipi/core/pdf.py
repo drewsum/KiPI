@@ -80,6 +80,37 @@ class PdfError(RuntimeError):
     """The PDF could not be made here (no Qt application, or Qt failed)."""
 
 
+def write_report_file(write, path, progress):
+    """``write(path)`` a solve's report; where a PDF cannot be made, the HTML report next to
+    where it would have been (#119). The path written is returned."""
+    path = Path(path)
+    with progress.timed(f"Writing {path.suffix.lstrip('.').upper()} report"):
+        try:
+            return write(path)
+        except PdfError as e:
+            progress.warn(f"Could not write the PDF report ({e}); writing it as HTML instead")
+    with progress.timed("Writing HTML report"):
+        return write(path.with_suffix(".html"))
+
+
+def ensure_app() -> bool:
+    """Make sure a Qt application exists, for PDF reports without KiPI's window (the
+    command line, #270): one with no display (Qt's "offscreen" platform, unless
+    QT_QPA_PLATFORM says otherwise) is made if none is running. False if Qt cannot
+    start here; :func:`write_pdf` then raises :class:`PdfError` and the report falls back
+    to HTML."""
+    import os
+    try:
+        from qtpy.QtGui import QGuiApplication
+        if QGuiApplication.instance() is None:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            ensure_app.app = QGuiApplication(["kipi"])   # kept alive for the process
+        return True
+    except Exception as e:  # noqa: BLE001 - no Qt, or no platform plugin
+        log.warning("Qt could not start (%s): reports will be HTML", e)
+        return False
+
+
 def write_pdf(html: str, path, title: str = "",
               attachments: Sequence[Tuple[str, bytes, str]] = ()) -> Path:
     """Lay out ``html`` on pages (Letter where the locale measures in inches, else A4) and

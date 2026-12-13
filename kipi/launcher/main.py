@@ -6,6 +6,7 @@
     python kipi_launcher.py --reset       # delete KiPI's environment; set up on next start
     python kipi_launcher.py --add-pardiso | --remove-pardiso
     python kipi_launcher.py --create-shortcut   # add KiPI to the Start menu / app menu / Applications
+    python kipi_launcher.py --install-cli # put the `kipi` command line on the PATH (#270)
     python kipi_launcher.py --own-env     # KiPI's own environment, even beside KiCad's
 
 ``kipi_launcher.pyw`` does the same with no console window (double-click it).
@@ -75,6 +76,8 @@ def parse(argv: Optional[List[str]]) -> argparse.Namespace:
     what.add_argument("--create-shortcut", action="store_true",
                       help="add KiPI to the Start menu (Windows), applications menu "
                            "(Linux) or Applications folder (macOS)")
+    what.add_argument("--install-cli", action="store_true",
+                      help="put the `kipi` command (KiPI's command line) on the PATH")
     ap.add_argument("--console", action="store_true", help="set up in this terminal")
     ap.add_argument("--own-env", action="store_true",
                     help="use KiPI's own environment, not the one KiCad made for its plugin")
@@ -213,6 +216,18 @@ def main(argv: Optional[List[str]] = None, windowed: bool = False, ui=None) -> i
         except ShortcutError as e:
             ui.error(f"no shortcut was made: {e}")
             return 2
+    if args.install_cli:
+        if not paths.env_python(env).is_file():
+            ui.error("KiPI is not set up yet: start it once (python kipi_launcher.py), "
+                     "then run this again.")
+            return 2
+        from kipi.launcher import cli_shim
+        try:
+            ui.info(cli_shim.install(env, data))
+            return 0
+        except OSError as e:
+            ui.error(f"the `kipi` command was not installed: {e}")
+            return 2
     if args.after_pid:
         ui.status("Waiting for KiPI to close...")
         if not all(system.wait_for_exit(pid) for pid in args.after_pid):
@@ -298,12 +313,25 @@ def main(argv: Optional[List[str]] = None, windowed: bool = False, ui=None) -> i
             ui.error(f"{e}\n\nEverything the installer printed is in {log.path}")
             return 1
     ui.close()
+    write_cli_shim(env, data, log)
     # A KiPI icon to double-click in the KiPI folder (Windows; made once, #127).
     from kipi.launcher.shortcut import keep_folder_icon
     keep_folder_icon(stamp=data / "folder-shortcut.txt")
     if args.no_launch:
         return 0
     return launch(env, args.board, windowed)
+
+
+def write_cli_shim(env: Path, data: Path, log: Log) -> None:
+    """Keep the `kipi` command (kipi.launcher.cli_shim) pointing at this environment and
+    KiPI folder: rewritten on each start, so it follows a new environment or a KiPI
+    folder moved or replaced by a newer KiPI. Only --install-cli puts it on the PATH."""
+    from kipi.launcher import cli_shim
+    try:
+        if paths.env_python(env).is_file():
+            cli_shim.write_shim(env, data)
+    except OSError as e:
+        log.write(f"Could not write the kipi command: {e}")
 
 
 def launch(env: Path, board: Optional[str], windowed: bool) -> int:
