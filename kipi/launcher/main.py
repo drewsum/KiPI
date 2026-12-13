@@ -260,7 +260,8 @@ def main(argv: Optional[List[str]] = None, windowed: bool = False, ui=None) -> i
             found = "".join(f"\n  {p}" for p in problems)
             ui.error(f"KiPI needs {system.supported_text()} to set up its environment, and "
                      f"none was found.{' Found:' + found if found else ''}\n\nInstall one "
-                     "(for example from python.org) and start KiPI again.")
+                     "(for example from python.org, or with uv: uv python install 3.13) and start "
+                     "KiPI again.")
             return 2
         ui.status("Checking which packages KiPI needs...")
         plan = deps.make_plan([python.executable], req, pardiso_ok)

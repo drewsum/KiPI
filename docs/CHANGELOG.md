@@ -4,6 +4,57 @@ All notable changes to KiPI, newest first. Each minor version is one development
 The code's version number went from 0.1.0 straight to 0.5.0, so 0.2.0 to 0.4.0 name
 milestones rather than versions that were ever set.
 
+## 1.0.3
+
+### Added
+- **[AGENTS.md](../AGENTS.md): a guide for AI agents writing a board's setup file**
+  (#268), linked from the README. It describes every key of `<board>.kipi-setup.yml`
+  (VRMs, loads, series links, SPICE models, capacitor models, probes and targets, package
+  models, mesh, via, thermal and AC settings, Coupled Noise aggressors and victims), the
+  load and capacitor model files, and where on a datasheet to find each value: load
+  currents and tolerances, regulator accuracy, efficiency and loop bandwidth, bead and
+  switch resistances, capacitor ESL and ESR, target impedance. It includes scripts to
+  list a board's pins, embed a SPICE model and check a setup against the board.
+
+### Fixed
+- **Boards with more than 32 copper layers open** (#272). ODB++, HyperLynx and EasyEDA
+  Pro boards are not limited to KiCad's 32 copper layers, but KiPI numbered copper as
+  KiCad does and stopped at In30.Cu: a 34-layer ODB++ job failed with *inner copper layer
+  In31.Cu is out of range*, and EasyEDA Pro refused more than 32 layers. Inner layers
+  past In30.Cu now get ids of their own (In31.Cu is 1031), clear of KiCad's, so every
+  setup, snapshot and results file saved before reads as it did. They take KiCad's
+  repeating inner-layer colors.
+- **The HTML report's Losses table ends with the board's totals** Previously the Losses
+  were split only by net group, with no per-layer and system totals. A new row was added
+  to show the totals on each copper layer, in vias, in DC parts, and in all (#271).
+- **Stackup table columns fit their values and can be resized.** Certain thickness
+  values and their units were cut off, because the columns were sized to their headers
+  and not to the spin boxes in them. Columns now open wide enough for their values,
+  re-fit when the thickness unit changes, and can be dragged wider; a dragged width is
+  kept.
+- **The KiCad plugin sets up on Linux with Python 3.14** (#267, reported by
+  @Petje-pat). Where KiCad's plugin Python is the system's 3.14, setup stopped with
+  `No matching distribution found for triangle>=20230923`: Triangle publishes no package
+  for 3.14 and no source to build one. A plugin Python newer than 3.13 is now handed to
+  KiPI's own environment, as macOS's 3.9 already was, made from a Python 3.10 to 3.13 that
+  KiPI finds (including one installed with `uv python install 3.13`). There is no need to
+  change KiCad's Python interpreter setting.
+- **System packages no longer hide KiPI's in the Linux plugin.** KiCad on Linux starts
+  plugins with `PYTHONPATH` set to the system's `dist-packages`, which Python searches
+  before the plugin environment's own packages. The system's numpy and others then
+  loaded in place of KiPI's (an `ImportError` when built for another Python) and could
+  make packages look installed when they were not. KiPI now drops those folders before
+  it checks or imports its packages. On Linux the setup screen then opens as a Tk window
+  or the desktop's dialogs instead of a wx window.
+- **The handed-off plugin can talk to KiCad** (#267, patch by @Petje-pat). The plugin
+  handed to KiPI's own environment (Linux with KiCad's Python 3.14, macOS with its 3.9)
+  stopped at `No module named 'kipy'`: that environment is set up from
+  `requirements-standalone.txt`, which has no kicad-python. The handoff now installs the
+  plugin's `requirements.txt` there first, with uv and otherwise pip (adding pip with
+  `ensurepip` to an environment uv made, which has none), and does not start KiPI if that
+  fails. KiCad's `PYTHONPATH` is now dropped as soon as `kipi_entry.py` loads, where no
+  handoff follows, and folders inside the running environment are never dropped.
+
 ## 1.0.2
 
 ### Added
@@ -20,6 +71,11 @@ milestones rather than versions that were ever set.
   instead. KiPI now looks there before falling back to ODB++'s default of inches, which
   had scaled the board by 25.4. EasyEDA's `.copper_weight`, which it writes in µm rather
   than ounces, is read as µm. These boards are labelled *EasyEDA Pro (ODB++)*.
+- **Copper as a conductivity in the Stackup window** (#264). A new **Copper as** choice
+  shows and takes copper as a resistivity (µΩ·cm), or as a conductivity in MS/m or S/m,
+  as Sigrity PowerDC and SIwave define metals. The table's column and the board's copper
+  setting follow it. Only the display changes: setups still keep resistivity, and
+  editing TCR no longer rewrites the resistivity. KiPI remembers the choice.
 
 ### Changed
 - **Interactive architecture diagram.** The README's *Codebase Layout* links a
