@@ -268,6 +268,27 @@ def test_nothing_closing_the_loop_is_an_error():
         solve_loop(snap, setup)
 
 
+def test_an_open_loop_is_an_error():
+    """Parts in the setup that do not join the probe's two nets leave its loop open (a
+    1e8 Ω result and a meaningless L): the plan says which net the probe cannot reach."""
+    snap = buck_board()
+    setup = _buck_loop(snap)
+    plan_loop(snap, setup)                                  # closed: HS, C1, probe
+    # Without C1 nothing joins GND back to SW: the high side only reaches VIN.
+    setup.loop.caps = False
+    with pytest.raises(LoopError, match="Probe LS: the loop is open, nothing joins SW to "
+                                        "GND; SW reaches only VIN"):
+        plan_loop(snap, setup)
+    # Across the inductor (SW to VOUT) with only the high side: GND is not one of the
+    # loop's nets, so neither C1 nor C2 is taken in, and nothing reaches VOUT.
+    setup.loop.caps = True
+    setup.loop.probes[0] = LoopProbe("L", PinRef("U1", "SW", ["3"]),
+                                     PinRef("L1", "VOUT", ["2"]))
+    assert not [c for c in caps_in_loop(snap, setup) if c.in_loop]
+    with pytest.raises(LoopError, match="nothing joins SW to VOUT; SW reaches only VIN"):
+        plan_loop(snap, setup)
+
+
 def test_the_capacitors_in_the_loop_are_previewed():
     """The setup panel's list of the capacitors in the loop is the solve's own: as the
     distance shrinks they drop out, each with how far it is; a layer not modelled is said."""
@@ -316,9 +337,16 @@ def test_pads_on_a_layer_left_out():
             p.shapes = {34: p.shapes[3]}                       # C1 on B.Cu
     setup = _buck_loop(snap)
     setup.loop.layers = ["F.Cu", "In1.Cu"]
+    # C1 alone closed the loop: left out, the loop is open, and the error says why.
+    with pytest.raises(LoopError, match="the loop is open.*C1 is on B.Cu, which the loop "
+                                        "does not model: left out"):
+        plan_loop(snap, setup)
+    hs2 = DcLink("U1 LS", PinRef("U1", "SW", ["3"]), PinRef("U1", "GND", ["2"]), 0.01)
+    setup.loop.parts.append(LoopPart(hs2))                # closed again without C1
     plan = plan_loop(snap, setup)
     assert "C1" not in [k.name for k in plan.parts]
     assert any(n.startswith("C1 is on B.Cu") for n in plan.notes)
+    setup.loop.parts.pop()
     setup.loop.layers = []                    # the layers the pads are on: C1 is in
     assert "C1" in [k.name for k in plan_loop(snap, setup).parts]
     setup.loop.layers = ["In1.Cu"]

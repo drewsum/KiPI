@@ -221,6 +221,37 @@ def caps_in_loop(snap, setup) -> List[LoopCap]:
     return _loop_caps(snap, setup, near, nets, part_refs, named)
 
 
+def _check_closed(setup_probes, probes, parts, left_out: List[str]) -> None:
+    """Raise LoopError for a probe whose loop is open: no chain of loop parts and
+    capacitors joins its + net to its − net. The copper of a net joins its pads (a split
+    net is caught later); only parts cross between nets, so without such a chain the
+    probe sees an open circuit, and its R and L would mean nothing. ``left_out``: the notes
+    on capacitors the loop could not take in, which may be why."""
+    root: Dict[str, str] = {}
+
+    def find(n: str) -> str:
+        root.setdefault(n, n)
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+
+    for p in parts:
+        root[find(p.a.net)] = find(p.b.net)
+    for pr, port in zip(setup_probes, probes):
+        a, b = port.plus.net, port.minus.net
+        if find(a) == find(b):
+            continue
+        joined = sorted({n for n in root if find(n) == find(a)} - {a})
+        via = (f"; {a} reaches only {', '.join(joined)}" if joined
+               else f"; no loop part or capacitor is on {a}")
+        raise LoopError(f"Probe {pr.name}: the loop is open, nothing joins {a} to {b}{via}. "
+                        f"Add the part that carries the current between them (Loop parts), "
+                        "or a capacitor with a model (Capacitors tab), or raise \"within\" "
+                        "to take in one further away"
+                        + "".join(f". {n[0].upper()}{n[1:]}" for n in left_out))
+
+
 def plan_loop(snap, setup) -> LoopPlan:
     """The parts, layers and copper box of the setup's loop (the solve's first step, also
     the 3D view's preview of the area solved). Raises LoopError when it cannot be set up."""
@@ -325,6 +356,7 @@ def plan_loop(snap, setup) -> LoopPlan:
                "away, give them a model (Capacitors tab), or add a loop part")
         raise LoopError("Nothing closes the loop" + (far or ": add a loop part, or tick "
                         "\"Capacitors with a model, within\" (Capacitors tab)"))
+    _check_closed(s.probes, probes, parts, [n for n in notes if "left out" in n])
 
     terminals = list(dict.fromkeys([*(t for p in probes for t in (p.plus, p.minus)),
                                     *(t for p in parts for t in (p.a, p.b))]))
