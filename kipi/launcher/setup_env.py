@@ -33,14 +33,15 @@ PARDISO_CONS = [
     "Small boards gain little.",
     "Intel x86-64 only; KiPI falls back to SciPy's solver if it ever fails to load.",
 ]
-PYPEEC_TITLE = "PyPEEC, the solver for Loop impedance mode (optional)"
+PYPEEC_TITLE = "PyPEEC, a second copper model for Loop impedance mode (optional)"
 PYPEEC_PROS = [
-    "Loop impedance mode: the inductance and resistance of a current loop across several "
-    "nets, such as a switcher's commutation loop, and its current density on the copper.",
+    "Loop impedance mode can solve the copper as PyPEEC's voxels too, to compare with its "
+    "built-in bar model.",
 ]
 PYPEEC_CONS = [
     "Large: PyPEEC needs all of Qt for Python and rasterio, several hundred MB.",
-    "The DC, AC and Coupled Noise modes do not use it.",
+    "Not needed: Loop impedance mode works without it, and the DC, AC and Coupled Noise "
+    "modes do not use it.",
 ]
 PYPEEC_LINE = "adds PyPEEC, Qt for Python's add-ons and rasterio (several hundred MB)"
 

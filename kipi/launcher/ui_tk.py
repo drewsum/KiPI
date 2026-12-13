@@ -195,7 +195,7 @@ class TkUI:
                                   "SciPy's solver, which handles every board.",
                       wraplength=WRAP - 20, justify="left").pack(anchor="w")
 
-        # PyPEEC, for Loop impedance mode: offered everywhere.
+        # PyPEEC, Loop impedance mode's optional voxel model: offered everywhere.
         pypeec = tk.BooleanVar(value=s.pypeec)
         group = ttk.LabelFrame(page, text=PYPEEC_TITLE, padding=PAD)
         group.pack(fill="x", pady=(PAD, 0))

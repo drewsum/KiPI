@@ -53,7 +53,8 @@ dependencies = [
 # Talking to a running KiCad: the plugin, `python -m kipi --dump`, and KIPI_HOST=plugin.
 kicad = ["kicad-python>=0.7.1"]
 dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff==0.17.0"]  # keep in sync with requirements-dev.txt
-# Loop impedance mode's solver (kipi.loop): PEEC of the copper. Offered in KiPI's setup.
+# Loop impedance mode's optional voxel model of the copper (PyPEEC), beside its built-in
+# bar model. Offered in KiPI's setup.
 loop = ["pypeec>=5.8"]
 
 [project.urls]

@@ -177,7 +177,7 @@ class WxUI:
                                      "SciPy's solver, which handles every board.", WRAP - 20),
                     0, wx.ALL, 4)
         sizer.Add(box, 0, wx.EXPAND | wx.TOP, PAD)
-        # PyPEEC, for Loop impedance mode: offered everywhere.
+        # PyPEEC, Loop impedance mode's optional voxel model: offered everywhere.
         box = wx.StaticBoxSizer(wx.VERTICAL, dlg, PYPEEC_TITLE)
         pane = box.GetStaticBox()
         tick_peec = wx.CheckBox(pane, label=f"Install PyPEEC ({PYPEEC_LINE})")

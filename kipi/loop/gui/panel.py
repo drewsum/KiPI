@@ -584,8 +584,9 @@ class LoopPanel(QWidget, PartSelection):
     def _show_pypeec(self):
         ok = available()
         self.lbl_pypeec.setText("PyPEEC is installed." if ok else
-                                f"PyPEEC is not installed. Loop impedance needs it: install "
-                                f"it here, tick it in KiPI's setup, or run {INSTALL_HINT}.")
+                                f"PyPEEC is not installed. The voxel model needs it (the bar "
+                                f"models do not): install it here, tick it in KiPI's setup, "
+                                f"or run {INSTALL_HINT}.")
         self.lbl_pypeec.setStyleSheet("color: #999;" if ok else "color: #ff8080;")
         bars = self.setup.loop.engine != "pypeec"
         self.lbl_pypeec.setVisible(not bars)
