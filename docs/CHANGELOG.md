@@ -4,6 +4,50 @@ All notable changes to KiPI, newest first. Each minor version is one development
 The code's version number went from 0.1.0 straight to 0.5.0, so 0.2.0 to 0.4.0 name
 milestones rather than versions that were ever set.
 
+## Unreleased
+
+### Added
+- **Loop Impedance mode** (#269). A fourth mode, beside DC, AC and Coupled Noise, for
+  the inductance and resistance of any current loop: a converter's hot loop, a gate loop,
+  a decoupling capacitor's mounting, a snubber. The loop can run through several nets.
+  - **Setup.** A **probe** is a port between a + and a − set of pads on any nets, where
+    the loop is opened to look into it; several probes give their impedance matrix.
+    **Loop parts** close the loop between two nets: **On** (resistance and package
+    inductance), **Short** or **Open**. Capacitors with a model (the same models as AC
+    and Coupled Noise) within a set distance of the loop's pads are taken in, as their
+    ESR and ESL, or whole with **Include their capacitance**. The panel lists which
+    capacitors the loop takes, and why others are left out, before solving.
+  - **The copper is solved with PEEC.** The default engine models the copper as bars,
+    in the style of FastHenry: fine cells along the loop's copper, coarser away from it,
+    on every modelled layer, with optional skin and proximity effect through the foil.
+    The return current in a plane under the loop, and the field cancellation of a thin
+    core, come out of the solve. A fixed-grid bar model, and PyPEEC's voxel model
+    (optional: `pip install kipi[loop]`, or **Install PyPEEC…** in the PEEC tab), are
+    there to compare with. **Accuracy** trades the mesh's size for speed. The model's
+    size and the area solved are shown before **Solve loop**, and the area's edges can
+    be moved by hand.
+  - **Results.** L(f) and R(f) for each probe (|Z| with the capacitances included), the
+    impedance matrix with several probes, each part's share of the current, and the
+    current density on every layer in the 3D view, per ampere into the probe, with
+    optional **Arrows** for its direction.
+  - **An open loop is an error before the solve.** If no chain of loop parts and
+    capacitors joins a probe's two nets, KiPI says which nets the probe reaches, and which
+    capacitors were left out, instead of solving an open circuit.
+  - Loop impedance results are not saved yet: solve the loop again after reopening.
+- **Coupled Noise takes its hot loop from Loop Impedance mode.** When Loop Impedance
+  mode's last solve has a probe across a phase's low side (switch node to ground), the
+  ringing estimate uses that loop's L and R at the ringing frequency in place of the fast
+  estimate. The fast estimate is still given in the summary, to compare.
+- **README: a Loop Impedance section** with figures: how the mode differs from Coupled
+  Noise, where loop inductance matters, and a solved loop on the `coupled_noise` example.
+- CI runs the loop solver's tests with PyPEEC on Windows, Linux and macOS.
+
+### Changed
+- **AC mode's Capacitors tab:** the parts that use a model sit in a pane of their own
+  beside the form, so the table scrolls on its own.
+- **The setup dock is sized to the tab shown.** Its scrolling followed the tallest page of
+  every tab and mode, so a short tab scrolled into empty space.
+
 ## 1.0.2
 
 ### Added
