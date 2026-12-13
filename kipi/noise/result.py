@@ -146,6 +146,11 @@ class NoiseResult:
                     if h.f_ring_hz else "no ringing")
             how = ("traced through the copper" if getattr(h, "traced", False)
                    else "straight between the pads")
+            if getattr(h, "loop_probe", ""):
+                fast = h.loop_l_fast_h
+                how = (f"from Loop impedance mode's probe {h.loop_probe}"
+                       + (f"; the fast estimate gives {fast * 1e9:.3g} nH"
+                          if fast is not None else ""))
             lines.append(
                 f"Phase {h.phase}: hot loop {h.loop_l_h * 1e9:.3g} nH "
                 f"(package {h.package_l_h * 1e9:.3g} nH, {how}), switch node "

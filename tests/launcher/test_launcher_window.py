@@ -56,6 +56,11 @@ def _summary(offered=True, default=False):
                    default)
 
 
+def _tick(root, word):
+    """The setup screen's check button whose text has ``word``."""
+    return next(w for w in _widgets(root, "TCheckbutton") if word in w.cget("text"))
+
+
 def _widgets(root, cls):
     found, todo = [], [root]
     while todo:
@@ -108,11 +113,22 @@ def test_the_window_lists_every_package_and_installs(ui, later):
 
 def test_ticking_pardiso_adds_it(ui, later):
     def tick():
-        _widgets(ui.root, "TCheckbutton")[0].invoke()
+        _tick(ui.root, "PARDISO").invoke()
         assert "With PARDISO: 3 packages: 278 MB" in _text(ui.root)
         _button(ui.root, "Install").invoke()
     later(tick)
     assert ui.confirm(_summary()) is True
+
+
+def test_ticking_pypeec_adds_it(ui, later):
+    s = _summary()
+
+    def tick():
+        _tick(ui.root, "PyPEEC").invoke()
+        assert "Loop impedance" in _text(ui.root)
+        _button(ui.root, "Install").invoke()
+    later(tick)
+    assert ui.confirm(s) is False and s.pypeec
 
 
 def test_cancel_or_closing_the_window_installs_nothing(ui, later):
@@ -124,7 +140,8 @@ def test_cancel_or_closing_the_window_installs_nothing(ui, later):
 
 def test_where_pardiso_is_not_offered_it_says_why(ui, later):
     def look():
-        assert not _widgets(ui.root, "TCheckbutton")
+        ticks = [w.cget("text") for w in _widgets(ui.root, "TCheckbutton")]
+        assert not any("PARDISO" in t for t in ticks)          # PyPEEC's only
         assert "Not available here: Intel MKL is not available for Darwin" in _text(ui.root)
         _button(ui.root, "Install").invoke()
     later(look)

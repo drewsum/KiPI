@@ -179,12 +179,17 @@ class CapEditor(_Editor):
         self.dielectric.currentIndexChanged.connect(self._dielectric_changed)
         self._watch(self.aging)
 
+        # The parts that use the model: a pane of its own beside the form (ItemList), so its
+        # table scrolls on its own rather than inside the form's scrolling.
+        self.side_pane = QWidget()
+        side = QVBoxLayout(self.side_pane)
+        side.setContentsMargins(0, 4, 0, 0)
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Filter parts (reference, value, footprint or net)…")
         self.filter.setToolTip("Show only the parts whose reference, value, footprint, nets "
                                "or model contain this text")
         self.filter.textChanged.connect(self._apply_filter)
-        f.addRow(self.filter)
+        side.addWidget(self.filter)
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
@@ -192,14 +197,14 @@ class CapEditor(_Editor):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setMinimumHeight(140)
+        self.table.setMinimumHeight(100)
         self.table.itemChanged.connect(self._item_changed)
         self.table.setToolTip("Capacitors between nets ticked in the Board panel. Tick a part "
                               "to give it this model (taking it from any other model); grayed "
                               "rows already use another model. Click a column header to "
                               "sort by it.")
         make_sortable(self.table)
-        f.addRow(self.table)
+        side.addWidget(self.table, 1)
         same = QHBoxLayout()
         for label, cols, text in (
                 ("Tick same value", (self.C_VALUE,), "the value"),
@@ -210,7 +215,7 @@ class CapEditor(_Editor):
             b.setToolTip(f"Tick every listed part with {text} of the selected row")
             b.clicked.connect(lambda _=False, c=cols: self._tick_same(c))
             same.addWidget(b)
-        f.addRow(same)
+        side.addLayout(same)
         row = QHBoxLayout()
         b_all = QPushButton("Tick shown")
         b_all.setToolTip("Give this model to every part the filter shows")
@@ -220,10 +225,10 @@ class CapEditor(_Editor):
         b_none.clicked.connect(lambda: self._tick_shown(False))
         for b in (b_all, b_none):
             row.addWidget(b)
-        f.addRow(row)
+        side.addLayout(row)
         self.lbl_count = QLabel()
         self.lbl_count.setStyleSheet("color: #999;")
-        f.addRow(self.lbl_count)
+        side.addWidget(self.lbl_count)
         self._filling = False
 
     def _dielectric_changed(self, _i):

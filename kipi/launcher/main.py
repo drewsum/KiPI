@@ -284,7 +284,8 @@ def main(argv: Optional[List[str]] = None, windowed: bool = False, ui=None) -> i
                   + (f"; {plan.note}" if plan.note else "") + "): "
                   + ", ".join(f"{p.name} {p.version}" for p in plan.packages))
         summary = Summary(reason, python, env, plan, pardiso_ok, pardiso_why, want_pardiso,
-                          intro=KICAD_INTRO.format(reason=reason) if kicad else "")
+                          intro=KICAD_INTRO.format(reason=reason) if kicad else "",
+                          pypeec=bool(previous and previous.pypeec))
         choice = ui.confirm(summary) if ask else want_pardiso
         if choice is None:
             ui.info("Setup canceled; nothing was changed.")

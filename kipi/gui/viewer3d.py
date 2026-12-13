@@ -723,6 +723,8 @@ class Viewer3D(QWidget):
         """Arrows along ``vectors`` (P, 3) at every few grid points, of one length."""
         ov = self._fields
         idx = self._field_arrow_index
+        if not len(idx):
+            return pv.PolyData()            # no current anywhere: no arrows
         pts = ov.points[idx] * np.array([1.0, -1.0, 1.0])
         v = np.asarray(vectors, float)[idx] * np.array([1.0, -1.0, 1.0])
         n = np.linalg.norm(v, axis=1)
@@ -736,6 +738,9 @@ class Viewer3D(QWidget):
     def _draw_fields(self, ov):
         p = self.plotter
         lo, hi = ov.limits
+        if not hi > lo:                     # an all-zero map (an open loop carries nothing)
+            hi = lo * 10.0 if lo > 0 else 1.0
+            lo = min(lo, hi / 10.0) if lo > 0 else hi / 10.0
         bar = _bar_args(ov.title, _bar_format(lo, hi, True))
         pts = ov.points * np.array([1.0, -1.0, 1.0])
         nx, ny = ov.nx, ov.ny
@@ -749,15 +754,20 @@ class Viewer3D(QWidget):
         every = _FIELD_ARROW_EVERY
         rows = np.arange(every // 2, ny, every)
         cols = np.arange(every // 2, nx, every)
-        self._field_arrow_index = (rows[:, None] * nx + cols[None, :]).ravel()
+        idx = (rows[:, None] * nx + cols[None, :]).ravel()
+        # Only where there is a field (a current density map is NaN off the copper).
+        keep = np.isfinite(ov.magnitude[idx]) & (np.linalg.norm(ov.vectors[idx], axis=1) > 0)
+        self._field_arrow_index = idx[keep]
         self._field_actors.append(p.add_mesh(
             mesh, scalars="field", cmap="inferno", clim=(lo, hi), log_scale=True,
             opacity=_FIELD_OPACITY, lighting=False, show_scalar_bar=True, scalar_bar_args=bar,
-            name="field:slice", pickable=False, reset_camera=False, render=False))
+            nan_opacity=0.0, name="field:slice", pickable=False, reset_camera=False, render=False))
         self._field_mesh = self._field_actors[0].mapper.dataset     # what the mapper draws
-        self._field_actors.append(p.add_mesh(
-            self._field_arrow_mesh(ov.vectors), color=_FIELD_ARROW_COLOR, lighting=False,
-            name="field:arrows", pickable=False, reset_camera=False, render=False))
+        if len(self._field_arrow_index):
+            self._field_actors.append(p.add_mesh(
+                self._field_arrow_mesh(ov.vectors), color=_FIELD_ARROW_COLOR,
+                lighting=False, name="field:arrows", pickable=False, reset_camera=False,
+                render=False))
         for a in self._field_actors:
             a.SetScale(1.0, 1.0, self._zscale)
         if ov.title in p.scalar_bars:

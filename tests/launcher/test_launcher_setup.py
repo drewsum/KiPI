@@ -120,12 +120,14 @@ def fake_installer(monkeypatch):
     return FakeInstaller
 
 
-def _perform(tmp_path, pardiso, uv=None, fresh=False):
+def _perform(tmp_path, pardiso, uv=None, fresh=False, pypeec=False):
     data = tmp_path / "KiPI"
     data.mkdir(exist_ok=True)
     req = paths.requirements_file()
     fractions = []
-    st = setup_env.perform(_summary(data / "venv"), pardiso, data, req, lambda line: None,
+    summary = _summary(data / "venv")
+    summary.pypeec = pypeec
+    st = setup_env.perform(summary, pardiso, data, req, lambda line: None,
                            fractions.append, lambda inst: None, fresh, uv)
     return st, fractions
 
@@ -148,6 +150,18 @@ def test_dropping_pardiso_uninstalls_it(tmp_path, fake_installer):
     assert "create" not in calls                         # the environment is kept
     assert calls[-1] == ("uninstall", ("pypardiso", "mkl"))
     assert not st.pardiso
+
+
+def test_pypeec_is_installed_when_ticked_and_removed_when_unticked(tmp_path, fake_installer):
+    st, _ = _perform(tmp_path, pardiso=False, pypeec=True)
+    assert fake_installer.made[-1].calls[-1] == ("install", ("pypeec",))
+    assert st.pypeec and not st.pardiso
+    st, _ = _perform(tmp_path, pardiso=True, pypeec=True)
+    assert fake_installer.made[-1].calls[-1] == ("install", ("pypardiso", "pypeec"))
+    st, _ = _perform(tmp_path, pardiso=False, pypeec=False)
+    calls = fake_installer.made[-1].calls
+    assert calls[-1] == ("uninstall", ("pypeec", "scilogger", "scisave", "rasterio"))
+    assert not st.pypeec
 
 
 def test_when_uv_fails_pip_starts_again(tmp_path, fake_installer):
@@ -212,7 +226,7 @@ def _console(answers):
 
 
 def test_the_console_lists_everything_and_asks(tmp_path):
-    ui, out = _console(["y", ""])
+    ui, out = _console(["y", "", ""])
     assert ui.confirm(_summary(tmp_path)) is True
     text = "\n".join(out)
     assert "numpy" in text and "13 MB" in text and "PARDISO" in text
@@ -221,18 +235,30 @@ def test_the_console_lists_everything_and_asks(tmp_path):
 
 
 def test_the_console_defaults(tmp_path):
-    ui, _ = _console(["", ""])
+    ui, _ = _console(["", "", ""])
     assert ui.confirm(_summary(tmp_path)) is False             # PARDISO is opt-in
-    ui, _ = _console(["", ""])
+    ui, _ = _console(["", "", ""])
     assert ui.confirm(_summary(tmp_path, default=True)) is True  # as chosen last time
-    ui, _ = _console(["n", "n"])
+    ui, _ = _console(["n", "n", "n"])
     assert ui.confirm(_summary(tmp_path)) is None
     ui, _ = _console([])
     assert ui.confirm(_summary(tmp_path)) is None              # nobody to ask
 
 
+def test_the_console_offers_pypeec(tmp_path):
+    ui, out = _console(["", "y", ""])
+    s = _summary(tmp_path)
+    assert ui.confirm(s) is False and s.pypeec                 # PyPEEC, not PARDISO
+    assert any("Loop impedance" in o for o in out)
+    ui, _ = _console(["", "", ""])
+    s = _summary(tmp_path)
+    s.pypeec = True                                            # as chosen last time
+    ui.confirm(s)
+    assert s.pypeec
+
+
 def test_the_console_says_why_pardiso_is_not_offered(tmp_path):
-    ui, out = _console(["y"])
+    ui, out = _console(["", "y"])
     assert ui.confirm(_summary(tmp_path, pardiso_offered=False)) is False
     assert any("not available here: Intel MKL is not available for Darwin" in o for o in out)
 
@@ -244,7 +270,7 @@ def started(tmp_path, monkeypatch):
     """The launcher with a scratch home, a stand-in setup and no KiPI started."""
     monkeypatch.setenv("KIPI_HOME", str(tmp_path / "KiPI"))
     monkeypatch.delenv("KICAD_API_SOCKET", raising=False)
-    got = {"launched": [], "performed": [], "answers": ["n", "y"], "out": [], "icon": []}
+    got = {"launched": [], "performed": [], "answers": ["n", "n", "y"], "out": [], "icon": []}
     from kipi.launcher import shortcut              # never a real KiPI.lnk in the repo
     monkeypatch.setattr(shortcut, "keep_folder_icon",
                         lambda root=None, stamp=None: got["icon"].append(stamp))
@@ -308,7 +334,7 @@ def test_pardiso_is_refused_where_mkl_is_not(started, monkeypatch):
 
 def test_repair_starts_from_scratch_and_reset_deletes(started, tmp_path):
     launcher.main([])
-    started["answers"] = ["", ""]
+    started["answers"] = ["", "", ""]
     assert launcher.main(["--repair", "--no-launch"]) == 0
     assert started["performed"][-1] == (False, True)
     assert launcher.main(["--reset"]) == 0

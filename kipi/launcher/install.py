@@ -17,6 +17,9 @@ from typing import Callable, List, Optional, Sequence, Union
 from kipi.launcher.paths import env_python
 from kipi.launcher.system import Python, child_kwargs
 
+#: What removing PyPEEC takes out: it and the packages only it needs. Qt for Python's
+#: add-ons, which it also brings, stay (KiPI's own Qt is one of them).
+PYPEEC_PACKAGES = ["pypeec", "scilogger", "scisave", "rasterio"]
 #: Everything PARDISO brings with it, for when it is removed and no live list is known.
 PARDISO_PACKAGES = ["pypardiso", "mkl", "intel-openmp", "onemkl-license", "tbb",
                     "intel-cmplr-lib-ur", "tcmlib", "umf"]

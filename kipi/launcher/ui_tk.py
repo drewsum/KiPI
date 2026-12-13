@@ -17,7 +17,10 @@ from typing import Optional
 from kipi.launcher import deps
 from kipi.launcher.install import Canceled
 from kipi.launcher.paths import KIPI_ROOT
-from kipi.launcher.setup_env import PARDISO_CONS, PARDISO_PROS, PARDISO_TITLE, Summary
+from kipi.launcher.setup_env import (
+    PARDISO_CONS, PARDISO_PROS, PARDISO_TITLE, PYPEEC_CONS, PYPEEC_LINE, PYPEEC_PROS,
+    PYPEEC_TITLE, Summary,
+)
 from kipi.launcher.state import State
 
 PAD = 10
@@ -192,12 +195,24 @@ class TkUI:
                                   "SciPy's solver, which handles every board.",
                       wraplength=WRAP - 20, justify="left").pack(anchor="w")
 
+        # PyPEEC, Loop impedance mode's optional voxel model: offered everywhere.
+        pypeec = tk.BooleanVar(value=s.pypeec)
+        group = ttk.LabelFrame(page, text=PYPEEC_TITLE, padding=PAD)
+        group.pack(fill="x", pady=(PAD, 0))
+        ttk.Checkbutton(group, text=f"Install PyPEEC ({PYPEEC_LINE})",
+                        variable=pypeec).pack(anchor="w")
+        for mark, items in (("+", PYPEEC_PROS), ("−", PYPEEC_CONS)):
+            for item in items:
+                ttk.Label(group, text=f"{mark}  {item}", wraplength=WRAP - 30,
+                          justify="left").pack(anchor="w", padx=(20, 0))
+
         def update():
             with_p = pardiso.get()
             total.configure(text=("With PARDISO: " if with_p else "Total: ")
                             + s.size_line(with_p))
 
         def done(value):
+            s.pypeec = bool(pypeec.get())
             answer["value"], answer["done"] = value, True
             self.root.quit()
 

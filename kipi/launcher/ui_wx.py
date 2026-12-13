@@ -20,7 +20,10 @@ import wx
 from kipi.launcher import deps
 from kipi.launcher.install import Canceled
 from kipi.launcher.paths import KIPI_ROOT
-from kipi.launcher.setup_env import PARDISO_CONS, PARDISO_PROS, PARDISO_TITLE, Summary
+from kipi.launcher.setup_env import (
+    PARDISO_CONS, PARDISO_PROS, PARDISO_TITLE, PYPEEC_CONS, PYPEEC_LINE, PYPEEC_PROS,
+    PYPEEC_TITLE, Summary,
+)
 from kipi.launcher.state import State
 
 PAD = 10
@@ -174,6 +177,17 @@ class WxUI:
                                      "SciPy's solver, which handles every board.", WRAP - 20),
                     0, wx.ALL, 4)
         sizer.Add(box, 0, wx.EXPAND | wx.TOP, PAD)
+        # PyPEEC, Loop impedance mode's optional voxel model: offered everywhere.
+        box = wx.StaticBoxSizer(wx.VERTICAL, dlg, PYPEEC_TITLE)
+        pane = box.GetStaticBox()
+        tick_peec = wx.CheckBox(pane, label=f"Install PyPEEC ({PYPEEC_LINE})")
+        tick_peec.SetValue(s.pypeec)
+        box.Add(tick_peec, 0, wx.ALL, 4)
+        for mark, items in (("+", PYPEEC_PROS), ("−", PYPEEC_CONS)):
+            for item in items:
+                box.Add(self._text(pane, f"{mark}  {item}", WRAP - 40), 0,
+                        wx.LEFT | wx.RIGHT, 24)
+        sizer.Add(box, 0, wx.EXPAND | wx.TOP, PAD)
 
         def update(_evt=None):
             with_p = bool(tick and tick.GetValue())
@@ -199,6 +213,7 @@ class WxUI:
         try:
             if dlg.ShowModal() != wx.ID_OK:
                 return None
+            s.pypeec = tick_peec.GetValue()
             return bool(tick and tick.GetValue())
         finally:
             dlg.Destroy()

@@ -109,6 +109,11 @@ class HotLoopReport:
     qrr_c: float = DEFAULT_QRR_C    # swept out on the hard edge
     qrr_default: bool = True
     traced: bool = False            # the loops run through the copper (#187)
+    # The loop as Loop impedance mode solved it (kipi.loop), when its last solve has a probe
+    # across this phase's low side: the probe's name; loop_l_h and r_loop_ohm are then its
+    # values at the ringing frequency, and loop_l_fast_h the fast estimate's.
+    loop_probe: str = ""
+    loop_l_fast_h: Optional[float] = None
 
 
 @dataclass
@@ -521,15 +526,35 @@ def switch_node_copper_f(board: _Board, net: str) -> float:
     return total
 
 
+def _from_loop_mode(loop, phase: AggressorPhase, gnd: str, index: int,
+                   progress: ProgressReporter):
+    """Loop impedance mode's last result and the index of its probe across this phase's
+    low side (switch node to ground), or None. ``loop`` is (LoopResult, the setup it was
+    solved with), or None."""
+    if loop is None or not phase.switch_net:
+        return None
+    from kipi.loop.solver import probe_across
+    result, solved_setup = loop
+    i = probe_across(result, solved_setup, phase.switch_net, (phase.low_side.net
+                                                             if phase.low_side else "") or gnd)
+    if i is None:
+        return None
+    progress.info(f"  Phase {index}: the hot loop from Loop impedance mode's probe "
+                  f"{result.probes[i]}")
+    return result, i
+
+
 def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, index: int,
                  topology: str, vin: float, vout: float, vin_net: str, vout_net: str,
                  gnd_net: str, min_zeta: float = 0.0,
                  copper: Optional[CopperPaths] = None,
-                 progress: ProgressReporter = NULL) -> PhaseLayout:
+                 progress: ProgressReporter = NULL, loop=None) -> PhaseLayout:
     """The hot-loop report and the capacitor branches (with their loops) of one phase.
     With ``copper`` (the board model's mesh of the rails and ground) the loops are traced
     through it, each reported to ``progress``; without, they are drawn straight between
-    the pads."""
+    the pads. ``loop``, Loop impedance mode's last result and the setup it was solved
+    with: its probe across the low side, if it has one, gives the loop's inductance and
+    resistance in place of that estimate."""
     board = _Board(snap, setup.ac.default_er)
     notes: List[str] = []
     hs, ls = phase.high_side, phase.low_side
@@ -680,6 +705,13 @@ def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, ind
     c_cu = switch_node_copper_f(board, phase.switch_net)
     c_sw = coss + c_cu
     rds = phase.rds_on_hs_ohm if phase.rds_on_hs_ohm is not None else DEFAULT_RDS_ON_OHM
+    from_loop, loop_l_fast = _from_loop_mode(loop, phase, gnd, index, progress), None
+    if from_loop is not None:
+        lr, li = from_loop
+        loop_l_fast = loop_l
+        l_hf = lr.l_h(li)
+        f_guess = 1.0 / (2 * math.pi * math.sqrt(l_hf * c_sw)) if l_hf > 0 and c_sw > 0             else None
+        loop_l = lr.l_h(li, f_guess)
     f_ring = None
     zeta = zeta_loop = 1.0
     r_loop = rds + esr
@@ -694,6 +726,10 @@ def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, ind
             t = board.thickness(dev_layer)
             cu_r = dc_r * max(t / min(t, 2 * delta), 1.0)
         r_loop = rds + esr + cu_r
+        if from_loop is not None:
+            # The loop's parts and the copper at f_ring, as Loop mode found them (the
+            # copper's skin effect only as far as its cells through the foil resolve it).
+            r_loop = from_loop[0].r_ohm(from_loop[1], f_ring)
         zeta_loop = 0.5 * r_loop * math.sqrt(c_sw / loop_l)
         zeta = max(zeta_loop, min_zeta)
     elif loop_l <= 0:
@@ -703,7 +739,9 @@ def phase_layout(snap: BoardSnapshot, setup: PISetup, phase: AggressorPhase, ind
         notes.append(ind_note)
     report = HotLoopReport(index, loop_l, pkg, hot_loops, c_sw, coss, coss_default, c_cu,
                            r_loop, f_ring, zeta, plane_name, notes, zeta_loop, qrr,
-                           qrr_default, traced_all)
+                           qrr_default, traced_all,
+                           from_loop[0].probes[from_loop[1]] if from_loop else "",
+                           loop_l_fast)
     if ind_loop is not None and plane_id is None:
         # No plane under the device: the one under the inductor takes its images.
         z_plane, _, plane_id = board.plane_under(ind_layer, _footprint(ind_pads))
