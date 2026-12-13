@@ -307,6 +307,38 @@ def with_dielectric_k(stackup: Stackup, k_w_mk: float) -> Stackup:
                    k=[k_w_mk] * len(dielectric_k(stackup)))
 
 
+def apply_setup_stackup(imported: Stackup, setup) -> Tuple[Optional[Stackup], List[Tuple[int, str]]]:
+    """The stackup a solve of ``setup`` uses on a board read with ``imported``: the one
+    edited in KiPI and kept in the setup, if it still fits the board, else None (use the
+    board's own). ``setup`` is updated as the Stackup window would: an edited stackup
+    that no longer fits is dropped, and a pre-0.8.0 Laminate k becomes each dielectric's
+    k (#90). Returns it with what to log, as (logging level, text) each; shared by the
+    window and the command line."""
+    import logging
+    notes: List[Tuple[int, str]] = []
+    edited, why = from_setup(imported, setup.stackup)
+    if edited is not None:
+        notes.append((logging.INFO,
+                      f"Stackup: using the stackup edited in KiPI "
+                      f"({edited.board_thickness_mm:.3f} mm board; "
+                      f"KiCad has {imported.board_thickness_mm:.3f} mm)"))
+    elif why:
+        setup.stackup = None
+        notes.append((logging.WARNING,
+                      f"Stackup: the setup's edited stackup no longer fits the board "
+                      f"({why}); using KiCad's"))
+    if setup.legacy_laminate_k > 0:
+        # Laminate k left the thermal settings for the Stackup window in 0.8.0 (#90).
+        k = setup.legacy_laminate_k
+        setup.legacy_laminate_k = 0.0
+        edited = with_dielectric_k(edited or imported, k)
+        setup.stackup = to_setup(edited)
+        notes.append((logging.INFO,
+                      f"Stackup: the thermal settings' Laminate k ({k:g} W/m·K) is now each "
+                      "dielectric's k in the Stackup window"))
+    return edited, notes
+
+
 def summary(stackup: Stackup) -> str:
     """One line for reports: each layer's thickness, top to bottom, and the total."""
     parts = []

@@ -144,10 +144,6 @@ class LayerTable:
         if not ordered:
             raise EasyedaError(
                 "The EasyEDA Pro board has no copper layers, so there is no board to analyze.")
-        if len(ordered) > 32:
-            raise EasyedaError(
-                f"The EasyEDA Pro board has {len(ordered)} copper layers; KiPI supports at "
-                "most 30 inner layers.")
         self.cu_ids: Dict[int, int] = {
             layer_id: copper_id(index, len(ordered))
             for index, layer_id in enumerate(ordered)

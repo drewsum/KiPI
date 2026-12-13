@@ -116,3 +116,31 @@ def test_conductors_are_listed_and_found():
     assert all(find(c.name) is c for c in cs) and find("Unobtainium") is None
     assert layer_k_w_mk({"B.Cu": "Aluminum"}, "B.Cu") == pytest.approx(237.0)
     assert layer_k_w_mk({"B.Cu": "Aluminum"}, "F.Cu") == K_CU_W_MK
+
+
+def test_apply_setup_stackup_as_the_window_and_command_line_use_it():
+    """The setup's stackup on a board, shared by the window and `kipi` (#270)."""
+    import logging
+
+    from kipi.core.model.stackup import apply_setup_stackup, dielectric_k
+    st = four_layer()
+    ed = restack(st, [0.07, 0.1, 0.035, 1.0, 0.035, 0.1, 0.07])
+    setup = PISetup(stackup=to_setup(ed))
+    used, notes = apply_setup_stackup(st, setup)
+    assert thicknesses(used) == pytest.approx(thicknesses(ed))
+    assert [level for level, _ in notes] == [logging.INFO]
+    # No longer fits: dropped from the setup, with a warning; the board's is used.
+    fewer = to_setup(ed)
+    fewer["dielectric_mm"].pop()
+    setup = PISetup(stackup=fewer)
+    used, notes = apply_setup_stackup(st, setup)
+    assert used is None and setup.stackup is None
+    assert [level for level, _ in notes] == [logging.WARNING]
+    # Nothing edited: nothing to say.
+    assert apply_setup_stackup(st, PISetup()) == (None, [])
+    # A Laminate k from before 0.8.0 becomes each dielectric's k (#90).
+    setup = PISetup()
+    setup.legacy_laminate_k = 0.5
+    used, notes = apply_setup_stackup(st, setup)
+    assert dielectric_k(used) == [0.5, 0.5, 0.5] and setup.legacy_laminate_k == 0
+    assert setup.stackup == to_setup(used)

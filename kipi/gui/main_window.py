@@ -28,6 +28,7 @@ from kipi.ac.gui.panel import ACPanel
 from kipi.core.eta import Estimate
 from kipi.core.model.board import BoardSnapshot
 from kipi.core.model.nets import classify_nets, sorted_nets
+from kipi.core.pdf import write_report_file
 from kipi.dc.gui.pi_panel import PIPanel
 from kipi.dc.pi.tree import fmt_drop
 from kipi.gui.docks import make_detachable, size_to_current
@@ -110,19 +111,6 @@ def fit_to_screen(window: QMainWindow) -> None:
     x = min(max(frame.x(), area.left()), area.right() - frame.width() + 1)
     y = min(max(frame.y(), area.top()), area.bottom() - frame.height() + 1)
     window.move(max(x, area.left()), max(y, area.top()))
-
-
-def write_report_file(write, path, progress):
-    """``write(path)`` a solve's report; where a PDF cannot be made, the HTML report next to
-    where it would have been (#119). The path written is returned."""
-    from kipi.core.pdf import PdfError
-    with progress.timed(f"Writing {path.suffix.lstrip('.').upper()} report"):
-        try:
-            return write(path)
-        except PdfError as e:
-            progress.warn(f"Could not write the PDF report ({e}); writing it as HTML instead")
-    with progress.timed("Writing HTML report"):
-        return write(path.with_suffix(".html"))
 
 
 class MainWindow(QMainWindow):
@@ -2150,28 +2138,13 @@ class MainWindow(QMainWindow):
 
     def _apply_setup_stackup(self, setup):
         """Use the stackup edits kept in the setup file, if they still fit the board."""
-        from kipi.core.model.stackup import from_setup
+        from kipi.core.model.stackup import apply_setup_stackup
         snap = self.snapshot
-        edited, why = from_setup(self._imported_stackup, setup.stackup)
+        edited, notes = apply_setup_stackup(self._imported_stackup, setup)
         if edited is not None:
             snap.stackup = edited
-            self.log(f"Stackup: using the stackup edited in KiPI "
-                     f"({edited.board_thickness_mm:.3f} mm board; "
-                     f"KiCad has {self._imported_stackup.board_thickness_mm:.3f} mm)")
-        elif why:
-            setup.stackup = None
-            self.log(f"Stackup: the setup's edited stackup no longer fits the board "
-                     f"({why}); using KiCad's", logging.WARNING)
-        if setup.legacy_laminate_k > 0:
-            # Laminate k left the thermal settings for the Stackup window in 0.8.0 (#90).
-            from kipi.core.model.stackup import to_setup, with_dielectric_k
-            k = setup.legacy_laminate_k
-            setup.legacy_laminate_k = 0.0
-            edited = with_dielectric_k(edited or self._imported_stackup, k)
-            snap.stackup = edited
-            setup.stackup = to_setup(edited)
-            self.log(f"Stackup: the thermal settings' Laminate k ({k:g} W/m·K) is now each "
-                     "dielectric's k in the Stackup window")
+        for level, text in notes:
+            self.log(text, level)
         self.stackup_window.set_board(self._imported_stackup, snap.stackup, setup,
                                       self._layer_colors())
 

@@ -47,6 +47,7 @@ dependencies = [
     "plotly>=5.20",
     "matplotlib>=3.8",
     "PyYAML>=6.0",
+    "click>=8.1",
 ]
 
 [project.optional-dependencies]
