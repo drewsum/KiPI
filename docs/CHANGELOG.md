@@ -25,6 +25,10 @@ milestones rather than versions that were ever set.
   window; `python kipi_launcher.py --install-cli` puts the `kipi` command on the PATH.
   See [docs/cli.html](cli.html). Click is a new dependency.
 
+### Fixed
+- **Add escaping for non-ASCII characters** Fixed an issue where AC model exports
+  failed when rail names or probe names contained non-ASCII characters.
+
 ## 1.0.3
 
 ### Added

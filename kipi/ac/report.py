@@ -48,7 +48,7 @@ def write_touchstone(path, result, probe) -> Path:
     curve = next((c for c in result.probes if c.name == probe), None)
     if curve is None:
         raise ValueError(f"No impedance curve for probe {probe}")
-    with path.open("w", encoding="ascii", newline="\n") as fh:
+    with path.open("w", encoding="ascii", errors="backslashreplace", newline="\n") as fh:
         fh.write(f"! KiPI AC impedance, rail {result.rail}, probe {probe}\n")
         # Touchstone 1 normalizes Z to the reference resistance: R 1 keeps it in ohms.
         fh.write("# Hz Z RI R 1\n")
@@ -91,7 +91,7 @@ def write_fitted_poles(path, result, probe, poles: int = 12) -> Path:
     terms = [(float(a), 0.0, float(c), 0.0)
              for a, c in zip(alpha_hz, coeff[:len(alpha_hz)])]
     terms.append((1e25, 0.0, float(coeff[-2]), 0.0))
-    with path.open("w", encoding="ascii", newline="\n") as fh:
+    with path.open("w", encoding="ascii", errors="backslashreplace", newline="\n") as fh:
         fh.write("! KiPI AC fitted impedance, rail {}, probe {}\n".format(result.rail, probe))
         fh.write("Z 1\nR0: 50\n")
         if coeff[-1] != 0:
