@@ -19,7 +19,7 @@ import threading
 from typing import Callable, List, Optional, Sequence
 
 from kipi.launcher.install import Canceled
-from kipi.launcher.setup_env import Summary
+from kipi.launcher.setup_env import PYPEEC_LINE, Summary
 from kipi.launcher.state import State
 from kipi.launcher.system import child_kwargs
 
@@ -89,10 +89,13 @@ class NativeUI:
     def confirm(self, s: Summary) -> Optional[bool]:
         if not self.ask(question_text(s)):
             return None
-        if not s.pardiso_offered:
-            return False
-        return self.ask(f"Also install PARDISO, a faster solver for large boards? It "
-                        f"{s.pardiso_line()}.", yes="Install PARDISO", no="Not now")
+        pardiso = s.pardiso_offered and self.ask(
+            f"Also install PARDISO, a faster solver for large boards? It "
+            f"{s.pardiso_line()}.", yes="Install PARDISO", no="Not now")
+        s.pypeec = self.ask(f"Also install PyPEEC, a second copper model for Loop impedance mode "
+                            f"(the mode works without it)? It "
+                            f"{PYPEEC_LINE}.", yes="Install PyPEEC", no="Not now")
+        return pardiso
 
     def install(self, task) -> State:
         if self.tool == "zenity":

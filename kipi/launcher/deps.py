@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Sequence
 from kipi.launcher.system import child_kwargs
 
 PARDISO = "pypardiso"
+PYPEEC = "pypeec"                 # Loop impedance mode's voxel model (optional)
 MANIFEST = Path(__file__).with_name("deps_manifest.json")
 # Installed size over download size, for the "on disk" estimate: wheels are compressed.
 # Measured: KiPI 0.8.0's Windows environment is 810 MB from 254 MB of downloads.

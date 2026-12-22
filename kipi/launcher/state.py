@@ -19,6 +19,7 @@ from kipi.launcher.paths import env_python, state_path
 class State:
     requirements_hash: str = ""    # of requirements-standalone.txt when installed
     pardiso: bool = False          # PARDISO was chosen and installed
+    pypeec: bool = False           # PyPEEC (Loop impedance's voxel model) was chosen and installed
     python: str = ""               # the environment's Python version, "3.13.1"
     kipi_version: str = ""         # the KiPI that set it up
     installed: str = ""            # when, ISO 8601

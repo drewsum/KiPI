@@ -221,10 +221,13 @@ def _field_views(result, progress):
 
 
 def solve_noise(snap: BoardSnapshot, setup: PISetup, aggressor: str,
-                progress: Optional[ProgressReporter] = None, dc_result=None) -> NoiseResult:
+                progress: Optional[ProgressReporter] = None, dc_result=None,
+                loop=None) -> NoiseResult:
     """``dc_result``, the last DC power-tree solve if any, gives the board model the DC
     voltage across the capacitors and the current through diode links, as AC mode's
-    solve takes them."""
+    solve takes them. ``loop``, Loop impedance mode's last result and the setup it was
+    solved with, if any, gives a phase's hot loop where it has a probe across the phase's
+    low side; the fast estimate is used where it has none."""
     progress = progress or ProgressReporter()
     agg = next((a for a in setup.aggressors if a.name == aggressor), None)
     if agg is None:
@@ -251,7 +254,7 @@ def solve_noise(snap: BoardSnapshot, setup: PISetup, aggressor: str,
             ground = gnd or (ph.low_side.net if ph.low_side else "")
             layouts.append(phase_layout(snap, setup, ph, i, op.topology, op.vin, op.vout,
                                         vin_net, vout_net, ground,
-                                        agg.min_ring_zeta, copper, progress))
+                                        agg.min_ring_zeta, copper, progress, loop))
     reports = [lay.report for lay in layouts]
 
     progress.stage("Waveforms")

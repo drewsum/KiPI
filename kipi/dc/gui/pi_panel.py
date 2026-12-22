@@ -1182,6 +1182,9 @@ class LoadEditor(_Editor):
 
 
 class LinkEditor(_Editor):
+    """A series link's sides and values. ``mode``: "dc" (the ESL grayed out), "ac", or
+    "loop" (a Loop impedance part, :class:`kipi.loop.gui.panel.LoopPartEditor`)."""
+
     def __init__(self, panel, parent=None, mode: str = "dc"):
         super().__init__(panel, parent)
         self.mode = mode
@@ -1295,11 +1298,11 @@ class LinkEditor(_Editor):
         hint.setStyleSheet("color: #999;")
         f.addRow(hint)
         self._watch(self.name, self.r, self.esl)
-        _gray((self.esl, self.btn_esl_package, self.btn_esl_bead), mode == "ac",
+        _gray((self.esl, self.btn_esl_package, self.btn_esl_bead), mode in ("ac", "loop"),
               "Used by the AC analysis only")
         self._legend(unused=mode == "dc")
         self._mark({self.name: REQUIRED, self.a: REQUIRED, self.b: REQUIRED, self.r: REQUIRED,
-                    self.esl: OPTIONAL if mode == "ac" else UNUSED})
+                    self.esl: OPTIONAL if mode in ("ac", "loop") else UNUSED})
 
     def _esl_from_package(self):
         k = self.obj
@@ -1381,7 +1384,7 @@ class LinkEditor(_Editor):
         free = not k.uses_spice
         self.r.setEnabled(free)
         for w in (self.esl, self.btn_esl_package, self.btn_esl_bead):
-            w.setEnabled(free and self.mode == "ac")
+            w.setEnabled(free and self.mode in ("ac", "loop"))
 
     def _estimated(self, text: str):
         self.lbl_esl.setText(text)
@@ -1510,9 +1513,16 @@ class ItemList(QWidget):
         scroll.setWidget(editor)
         split.addWidget(scroll)
         split.setSizes([120, 280])
+        # An editor's list of its own (a capacitor model's parts) is a pane of the
+        # splitter, beside the form rather than inside its scrolling: a list that scrolls
+        # inside a form that scrolls is hard to use.
+        self.side = getattr(editor, "side_pane", None)
+        if self.side is not None:
+            split.addWidget(self.side)
+            split.setSizes([110, 230, 260])
         lay.addWidget(split)
         editor.changed.connect(self._edited)
-        editor.setEnabled(False)
+        self._enable_editor(False)
 
     def reload(self):
         row = self.lst.currentRow()
@@ -1541,13 +1551,18 @@ class ItemList(QWidget):
     def _select(self, row):
         items = self.items()
         if 0 <= row < len(items):
-            self.editor.setEnabled(True)
+            self._enable_editor(True)
             self.editor.load(items[row])
         else:
-            self.editor.setEnabled(False)
+            self._enable_editor(False)
             self.editor.obj = None
         # Arrow keys in the list count as the user's pick; a reload does not.
         self.selected.emit(self.current(), self.lst.hasFocus())
+
+    def _enable_editor(self, on: bool):
+        self.editor.setEnabled(on)
+        if self.side is not None:
+            self.side.setEnabled(on)
 
     def _edited(self):
         row = self.lst.currentRow()

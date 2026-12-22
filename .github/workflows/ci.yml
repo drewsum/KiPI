@@ -33,7 +33,7 @@ jobs:
         run: ruff check --output-format=github .
 
   test:
-    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.kipy && format(', kicad-python {0}', matrix.kipy) || '' }}${{ matrix.pardiso && ', PARDISO' || '' }}${{ matrix.locale && format(', {0}', matrix.locale) || '' }})
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.kipy && format(', kicad-python {0}', matrix.kipy) || '' }}${{ matrix.pardiso && ', PARDISO' || '' }}${{ matrix.pypeec && ', PyPEEC' || '' }}${{ matrix.locale && format(', {0}', matrix.locale) || '' }})
     runs-on: ${{ matrix.os }}
     # A whole job takes 2-5 minutes; pytest-timeout ends a hung test well before this.
     timeout-minutes: 20
@@ -57,6 +57,11 @@ jobs:
           - { os: ubuntu-latest,  python: "3.11", kipy: "0.7.1" }
           # With the optional multithreaded direct solver (README: faster solves).
           - { os: windows-latest, python: "3.11", pardiso: true }
+          # With the optional PEEC solver for Loop impedance mode (tests/loop): on each
+          # platform, so its solves run there too; elsewhere they are skipped.
+          - { os: windows-latest, python: "3.11", pypeec: true }
+          - { os: ubuntu-latest,  python: "3.12", pypeec: true }
+          - { os: macos-latest,   python: "3.12", pypeec: true }
           # A decimal comma and a U+2212 minus sign, as a Swedish user has them (#236): on
           # Unix Qt applies the system locale to the C library as well as to QLocale.
           - { os: ubuntu-latest,  python: "3.12", locale: sv_SE.UTF-8 }
@@ -106,6 +111,12 @@ jobs:
         run: |
           pip install pypardiso
           python -c "from kipi.core.solver import direct; assert direct.backend() == 'pardiso', direct.backend_note()"
+
+      - name: Install optional PyPEEC (Loop impedance)
+        if: matrix.pypeec
+        run: |
+          pip install pypeec
+          python -c "from kipi import loop; assert loop.available()"
 
       - name: Check the locale took
         if: matrix.locale
